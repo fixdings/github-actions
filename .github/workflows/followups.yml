@@ -2,7 +2,7 @@ name: Claude Review Follow-ups
 
 # Files the findings a merged PR's last review left open — `[blocking]` and `[non-blocking]`
 # alike, since a person may merge past either — as ONE issue, `Review follow-ups from #<n>`,
-# and links it on the PR with `Follow-ups filed: <url>`. A PR no review ran on, or whose last
+# on the PR's milestone when it has one, and links it on the PR with `Follow-ups filed: <url>`. A PR no review ran on, or whose last
 # review found nothing, files nothing; a PR whose issue exists already is skipped, so a re-run
 # never files twice.
 #

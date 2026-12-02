@@ -9,4 +9,5 @@ runs:
         GH_REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+        MILESTONE: ${{ github.event.pull_request.milestone.number }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"

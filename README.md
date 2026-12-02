@@ -7,7 +7,7 @@ Reusable GitHub Actions workflows for the Claude Code integration, and the calle
 | `tag.yml` | `claude.yml` | `issue_comment`, `pull_request_review_comment` | Runs Claude when a comment says `@claude`. |
 | `review.yml` | `claude-code-review.yml` | `pull_request` | Reviews the PR and ends on `Round <n> of <budget> · VERDICT: CLEAN \| BLOCKING <k>`. |
 | `review-fix.yml` | `claude-review-fix.yml` | `workflow_run` of the review | Fixes a blocking round on a PR Claude opened. |
-| `followups.yml` | `claude-review-followups.yml` | `pull_request` `closed` | Once a PR merges, files every finding its last review left open, `[blocking]` and `[non-blocking]`, as one issue `Review follow-ups from #<n>`, and links it on the PR. A merge made with `GITHUB_TOKEN` starts no workflow, so it files nothing. |
+| `followups.yml` | `claude-review-followups.yml` | `pull_request` `closed` | Once a PR merges, files every finding its last review left open, `[blocking]` and `[non-blocking]`, as one issue `Review follow-ups from #<n>`, on the PR's milestone when it has one, and links it on the PR. A merge made with `GITHUB_TOKEN` starts no workflow, so it files nothing. |
 | `auto-merge.yml` | `claude-auto-merge.yml` | `workflow_run` of the review | Merges a PR whose review is CLEAN, or labels it `needs-human`. Opt-in. |
 
 ## Layout
