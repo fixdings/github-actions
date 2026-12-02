@@ -71,8 +71,8 @@ const REUSABLE_DIR = ".github/workflows/";
 const REUSABLE = readdirSync(join(REPO_DIR, REUSABLE_DIR))
   .filter((n) => /\.ya?ml$/.test(n) && /^ {2}workflow_call:$/m.test(readWorkflow(REUSABLE_DIR + n)));
 test("every reusable workflow is workflow_call only, with no concurrency of its own", () => {
-  assert.deepEqual(REUSABLE.sort(), ["auto-merge.yml", "review-fix.yml", "review.yml", "tag.yml"],
-    `expected the four reusable workflows, found ${REUSABLE}`);
+  assert.deepEqual(REUSABLE.sort(), ["auto-merge.yml", "followups.yml", "review-fix.yml", "review.yml", "tag.yml"],
+    `expected the five reusable workflows, found ${REUSABLE}`);
   for (const f of REUSABLE) {
     const src = readWorkflow(REUSABLE_DIR + f);
     const on = src.match(/^on:\n(?: .*\n|\n)*/m);
@@ -847,8 +847,8 @@ test("the merge workflow's sensitive-path matcher", () => {
   assert.deepEqual(hits(["src/x.js", "x.js"], "src/x.js"), ["src/x.js"], "an entry with a slash is an exact path");
 });
 
-test("the merge workflow lists the non-blocking findings to file, outside code fences", () => {
-  const prog = shellVar(mergeScript(), "FOLLOWUPS_AWK");
+test("the follow-ups workflow lists every open finding to file, outside code fences", () => {
+  const prog = shellVar(actionScript("followups"), "FOLLOWUPS_AWK");
   const list = (body) => {
     const r = spawnSync("awk", [prog], { input: body, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -856,7 +856,7 @@ test("the merge workflow lists the non-blocking findings to file, outside code f
   };
   const body = [
     "Round 2 of 5 · VERDICT: CLEAN",
-    "- [blocking] (75) fixed earlier — not filed",
+    "- [blocking] (75) merged past",
     "- [non-blocking] (50) first",
     "  its scenario",
     "  ```suggestion",
@@ -871,7 +871,7 @@ test("the merge workflow lists the non-blocking findings to file, outside code f
     "VERDICT: CLEAN",
   ].join("\n") + "\n";
   assert.equal(list(body),
-    "- [ ] [non-blocking] (50) first\n  its scenario\n  ```suggestion\n  x\n  ```\n- [ ] [non-blocking] (60) second\n");
+    "- [ ] [blocking] (75) merged past\n- [ ] [non-blocking] (50) first\n  its scenario\n  ```suggestion\n  x\n  ```\n- [ ] [non-blocking] (60) second\n");
   assert.equal(list("Round 1 of 5 · VERDICT: CLEAN\n\nVERDICT: CLEAN\n"), "", "no findings, nothing to file");
   // #495 round 1: a blank line inside a bullet's own fence must not end the bullet, or its
   // closing fence opens a top-level one and every later finding is lost.
@@ -888,8 +888,10 @@ test("the merge workflow lists the non-blocking findings to file, outside code f
   // a sibling at the item's own indent ends it.
   assert.equal(list("* **[non-blocking]** (50) a\n  scen\n1. [non-blocking] (55) c\n2) [non-blocking] (56) d\n+ [non-blocking] (57) e\n"),
     "- [ ] **[non-blocking]** (50) a\n  scen\n- [ ] [non-blocking] (55) c\n- [ ] [non-blocking] (56) d\n- [ ] [non-blocking] (57) e\n");
-  assert.equal(list("- Non-blocking\n  - [non-blocking] (50) n1\n    detail\n  - [blocking] (75) x\n    not filed\n  - [non-blocking] (51) n2\n"),
-    "- [ ] [non-blocking] (50) n1\n  detail\n- [ ] [non-blocking] (51) n2\n");
+  assert.equal(list("- Findings\n  - [non-blocking] (50) n1\n    detail\n  - [blocking] (75) x\n    its scenario\n  - [non-blocking] (51) n2\n"),
+    "- [ ] [non-blocking] (50) n1\n  detail\n- [ ] [blocking] (75) x\n  its scenario\n- [ ] [non-blocking] (51) n2\n");
+  // Only the two tags: an untagged item or a look-alike tag is not a finding.
+  assert.equal(list("- [blocker] (75) x\n- plain item\n- **[blocking]** (80) y\n"), "- [ ] **[blocking]** (80) y\n");
 });
 
 test("the merge workflow reads exactly one verdict, outside code fences", () => {
@@ -1364,8 +1366,8 @@ test("every gh read in the gate is checked, and the comment read pages from run_
 // The gate, the fixer and the verify step must pick the same tracking comment for one run, so the
 // selection lives once, in actions/lib/run-comment.sh — a copy that drifted is how the verify step
 // came to read the oldest 100 comments while the gate paged them.
-test("the three readers of a review's tracking comment share one selection", () => {
-  for (const a of ["auto-merge", "review-fix-round", "review-verify"]) {
+test("the four readers of a review's tracking comment share one selection", () => {
+  for (const a of ["auto-merge", "followups", "review-fix-round", "review-verify"]) {
     const src = actionScript(a);
     assert.match(src, /^\. "\$GITHUB_ACTION_PATH\/\.\.\/lib\/run-comment\.sh"$/m, `${a}: sources the shared selection`);
     assert.match(src, /\brun_comment "/, `${a}: calls it`);
@@ -1492,8 +1494,8 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     '        printf "%s" "$FAKE_LINKED" | jq -r "$jq" ;;',
     "    esac ;;",
     "  issue)",
-    // Step 11's follow-up issue: the body is recorded and a URL printed, as gh does.
-    '    if [ "$2" = create ]; then [ -n "$FAKE_ISSUE_FAIL" ] && { echo "gh: HTTP 403" >&2; exit 1; }; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/issue"; shift; done; echo "https://github.com/o/r/issues/900"; exit 0; fi',
+    // An issue the gate would create: the body is recorded and a URL printed, as gh does.
+    '    if [ "$2" = create ]; then while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/issue"; shift; done; echo "https://github.com/o/r/issues/900"; exit 0; fi',
     '    [ "$2" = close ] || exit 0',
     '    [ "$3" = "$FAKE_CLOSE_FAIL" ] && { echo "gh: HTTP 403" >&2; exit 1; }',
     '    echo "$3" >> "$FAKE_DIR/closed" ;;',
@@ -1501,7 +1503,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   ].join("\n");
   const gate = ({ over = {}, fail = [], conclusion = "success", checks = "0", sensitive = "",
     checksJson = [{ name: "review", bucket: "pass" }], checksFail = "", checksJsonRc = "0",
-    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, repoPrivate = "", issueFail = false, approveFail = false, mergeFail = false, dismissFail = false, gateBot = "" } = {}) => {
+    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, repoPrivate = "", approveFail = false, mergeFail = false, dismissFail = false, gateBot = "" } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gate-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -1529,7 +1531,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
           }) }),
           FAKE_LINKED_FAIL: linkedFail ? "1" : "", FAKE_CLOSE_FAIL: closeFail,
           HEAD_BRANCH: headBranch, REPO_PRIVATE: repoPrivate, FAKE_BASED: based, FAKE_BASED_FAIL: basedFail ? "1" : "",
-          FAKE_ISSUE_FAIL: issueFail ? "1" : "", FAKE_APPROVE_FAIL: approveFail ? "1" : "", FAKE_MERGE_FAIL: mergeFail ? "1" : "",
+          FAKE_APPROVE_FAIL: approveFail ? "1" : "", FAKE_MERGE_FAIL: mergeFail ? "1" : "",
           FAKE_DISMISS_FAIL: dismissFail ? "1" : "", GATE_BOT: gateBot,
         },
       });
@@ -1805,42 +1807,115 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     head: { sha: "abc", ref: "claude/issue-7-1" }, user: { login: "claude[bot]" } } };
   const trusted = gate({ over: claudePr, repoPrivate: "true", headBranch: "claude/issue-7-1" });
   assert.ok(trusted.merged && !trusted.labels, `Claude's PR in a private repo merges:\n${trusted.log}`);
-  assert.equal(trusted.issue, "", "a review with no non-blocking finding files nothing");
-
-  // Step 11: Claude's merged PR files its non-blocking leftovers, which no watch-pr would.
+  // The gate files nothing, findings or not: followups.yml does, on the merge's `closed` event.
   const withLeftovers = { ...claudePr, [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: [
-    { id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z", html_url: "https://github.com/o/r/pull/7#issuecomment-1",
+    { id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
       body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 1 of 5 · VERDICT: CLEAN\n\n" +
-        "- [non-blocking] (50) **Stale doc** `a.md:3`\n  its scenario, see #12 and @owner\n\nVERDICT: CLEAN" },
+        "- [non-blocking] (50) a nit\n\nVERDICT: CLEAN" },
   ] };
-  const filed = gate({ over: withLeftovers, repoPrivate: "true", headBranch: "claude/issue-7-1" });
-  assert.ok(filed.merged, filed.log);
-  assert.match(filed.issue, /^Non-blocking review findings left open when the auto-merge gate merged #7 .*From the final review: https:\/\/github\.com\/o\/r\/pull\/7#issuecomment-1\n/,
-    "the link is the review comment, not the run");
-  assert.match(filed.issue, /\n- \[ \] \[non-blocking\] \(50\) \*\*Stale doc\*\* `a\.md:3`\n {2}its scenario, see #​12 and @​owner\n/,
-    "each finding a checklist item; no mention or cross-reference survives");
-  assert.match(filed.calls, /pr comment 7 --body Follow-ups filed: https:\/\/github\.com\/o\/r\/issues\/900/, "linked on the PR");
-  // 2.13: a failed filing is a warning on a merged PR, never a failed job, and links nothing.
-  const unfiled = gate({ over: withLeftovers, repoPrivate: "true", headBranch: "claude/issue-7-1", issueFail: true });
-  assert.ok(unfiled.merged && unfiled.status === 0, unfiled.log);
-  assert.match(unfiled.log, /::warning::Could not file PR #7's non-blocking findings; they are in the review comment: https:\/\/github\.com\/o\/r\/pull\/7#issuecomment-1/);
-  assert.doesNotMatch(unfiled.calls, /Follow-ups filed/, "nothing filed, nothing linked");
-  const person = gate({ over: { [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: withLeftovers[`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`] } });
-  assert.ok(person.merged && person.issue === "", "a person's PR is left to watch-pr");
+  const leftovers = gate({ over: withLeftovers, repoPrivate: "true", headBranch: "claude/issue-7-1" });
+  assert.ok(leftovers.merged && leftovers.issue === "" && !/issue create/.test(leftovers.calls), `the gate files no issue:\n${leftovers.log}`);
   const publicRepo = gate({ over: claudePr, repoPrivate: "false", headBranch: "claude/issue-7-1" });
   assert.ok(!publicRepo.merged, "a public repo keeps the outsider stop");
   assert.match(publicRepo.comment, /^\*\*Not merged: needs-human — the author is not an owner/);
-  // The other trusted bots merge in a private repo; their leftovers stay claude.yml's alone.
+  // The other trusted bots merge in a private repo.
   const botPr = (login) => ({ ...withLeftovers, "repos/o/r/pulls/7": { ...base["repos/o/r/pulls/7"], author_association: "NONE",
     head: { sha: "abc", ref: "feature/x" }, user: { login } } });
   for (const [login, gateBot] of [["dependabot[bot]", ""], ["github-actions[bot]", ""], ["fixdings[bot]", "fixdings[bot]"], ["fixdings-releaser[bot]", ""], ["claude[bot]", ""]]) {
     const r = gate({ over: botPr(login), repoPrivate: "true", headBranch: "feature/x", gateBot });
     assert.ok(r.merged && !r.labels, `${login}'s PR in a private repo merges:\n${r.log}`);
-    assert.equal(r.issue, "", `${login}'s PR from feature/x files no leftovers`);
   }
   const renovate = gate({ over: botPr("renovate[bot]"), repoPrivate: "true", headBranch: "feature/x" });
   assert.ok(!renovate.merged, "an unlisted bot is an outsider");
   assert.match(renovate.log, /Outsider: author_association=NONE, permission=none, login=renovate\[bot\]\./);
+});
+
+// followups.yml: once a PR merges, its last review's open findings become one issue.
+test("the follow-ups workflow runs only on a merge and files the last review's findings once", () => {
+  const wf = readWorkflow(".github/workflows/followups.yml");
+  assert.match(wf, /^ {4}if: github\.event\.pull_request\.merged == true$/m, "a PR closed unmerged files nothing");
+  assert.doesNotMatch(wf, /ref: \$\{\{ github\.event\.pull_request/, "the job checks out no PR code");
+
+  const STARTED = "2026-10-06T10:00:00Z";
+  const key = (url) => url.replace(/[^A-Za-z0-9]/g, "_");
+  const RUNS = "repos/o/r/actions/workflows/claude-code-review.yml/runs?event=pull_request&status=success&branch=feat%26x&per_page=100";
+  const COMMENTS = `repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`;
+  const review = (findings) => ({ id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
+    html_url: "https://github.com/o/r/pull/7#issuecomment-1",
+    body: `Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 2 of 3 · VERDICT: BLOCKING 1\n\n${findings}\n\nVERDICT: BLOCKING 1` });
+  const base = {
+    [RUNS]: { workflow_runs: [
+      { id: 98, run_started_at: "2026-10-05T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/98", pull_requests: [{ number: 7 }] },
+      { id: 99, run_started_at: STARTED, html_url: "https://github.com/o/r/actions/runs/99", pull_requests: [{ number: 7 }] },
+      { id: 100, run_started_at: "2026-10-07T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/100", pull_requests: [{ number: 70 }] },
+    ] },
+    [COMMENTS]: [review("- [blocking] (80) **Race** `a.js:3`\n  its scenario, see #12 and @owner\n- [non-blocking] (50) a nit")],
+  };
+  const fakeGh = [
+    "#!/bin/sh",
+    'echo "$*" >> "$FAKE_DIR/calls"',
+    'case "$1" in',
+    "  api)",
+    '    shift; jq=""; url=""; paged=""',
+    '    while [ $# -gt 0 ]; do case "$1" in --paginate) paged=1 ;; --jq) jq=$2; shift ;; *) url=$1 ;; esac; shift; done',
+    "    f=\"$FAKE_DIR/api/$(printf '%s' \"$url\" | tr -c 'A-Za-z0-9' '_')\"",
+    '    [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }',
+    '    if [ -n "$jq" ]; then exec jq -r "$jq" "$f"; else cat "$f"; fi ;;',
+    "  issue)",
+    '    case "$2" in',
+    '      list) printf "%s" "$FAKE_ISSUES" ;;',
+    '      create) [ -n "$FAKE_ISSUE_FAIL" ] && { echo "gh: HTTP 403" >&2; exit 1; }; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/issue"; shift; done; echo "https://github.com/o/r/issues/900" ;;',
+    "    esac ;;",
+    "  pr) ;;",
+    "esac",
+  ].join("\n");
+  const run = ({ over = {}, issues = [], issueFail = false } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "followups-"));
+    try {
+      writeFileSync(join(dir, "gh"), fakeGh);
+      chmodSync(join(dir, "gh"), 0o755);
+      mkdirSync(join(dir, "api"));
+      for (const [url, v] of Object.entries({ ...base, ...over })) {
+        if (v !== undefined) writeFileSync(join(dir, "api", key(url)), JSON.stringify(v));
+      }
+      const r = spawnSync("bash", ["--noprofile", "--norc"], {
+        input: actionScript("followups"), encoding: "utf8", cwd: dir,
+        env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, GITHUB_ACTION_PATH: actionPath("followups"), TMPDIR: dir,
+          GH_TOKEN: "x", GH_REPO: "o/r", PR: "7", HEAD_BRANCH: "feat&x",
+          FAKE_ISSUES: JSON.stringify(issues), FAKE_ISSUE_FAIL: issueFail ? "1" : "" },
+      });
+      const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
+      return { status: r.status, log: r.stdout + r.stderr, calls: read("calls"), issue: read("issue") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const filed = run();
+  assert.equal(filed.status, 0, filed.log);
+  assert.match(filed.calls, /issue create --title Review follow-ups from #7 --body-file/, filed.calls);
+  assert.match(filed.issue, /^Review findings still open when #7 merged\. From the final review: https:\/\/github\.com\/o\/r\/pull\/7#issuecomment-1\n\n/,
+    "the newest review run of THIS PR, linked by its comment");
+  assert.match(filed.issue, /\n- \[ \] \[blocking\] \(80\) \*\*Race\*\* `a\.js:3`\n {2}its scenario, see #​12 and @​owner\n- \[ \] \[non-blocking\] \(50\) a nit\n$/,
+    "every open finding, blocking too; no mention or cross-reference survives");
+  assert.match(filed.calls, /pr comment 7 --body Follow-ups filed: https:\/\/github\.com\/o\/r\/issues\/900/, "linked on the PR");
+
+  // A re-run finds the issue by its exact title; `#70`'s issue is not this PR's.
+  const other = run({ issues: [{ title: "Review follow-ups from #70", url: "https://github.com/o/r/issues/5" }] });
+  assert.match(other.calls, /issue create/, "#70's issue does not stop #7's");
+  const again = run({ issues: [{ title: "Review follow-ups from #7", url: "https://github.com/o/r/issues/900" }] });
+  assert.ok(again.status === 0 && !/issue create|pr comment/.test(again.calls), `filed once:\n${again.log}`);
+
+  const unreviewed = run({ over: { [RUNS]: { workflow_runs: [] } } });
+  assert.ok(unreviewed.status === 0 && !/issue create/.test(unreviewed.calls), `no review, nothing filed:\n${unreviewed.log}`);
+  assert.match(unreviewed.log, /No review ran on PR #7/);
+  const clean = run({ over: { [COMMENTS]: [review("No findings.")] } });
+  assert.ok(clean.status === 0 && !/issue create/.test(clean.calls), `no open finding, nothing filed:\n${clean.log}`);
+
+  // A failure fails the job, so it shows and can be re-run; nothing is linked.
+  const refused = run({ issueFail: true });
+  assert.notEqual(refused.status, 0, refused.log);
+  assert.doesNotMatch(refused.calls, /pr comment/);
 });
 
 // The review fixer: agent mode on `workflow_run`, so it is not in WORKFLOWS (track_progress is

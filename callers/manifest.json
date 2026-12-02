@@ -24,6 +24,13 @@
       "secrets": ["CLAUDE_CODE_OAUTH_TOKEN"]
     },
     {
+      "source": "callers/claude-review-followups.yml",
+      "group": "claude",
+      "summary": "Files the findings a merged PR's last review left open as one issue, linked on the PR.",
+      "vars": [],
+      "secrets": []
+    },
+    {
       "source": "callers/claude-auto-merge.yml",
       "group": "auto-merge",
       "summary": "Merges a PR whose review is CLEAN, or labels it needs-human. Opt-in: needs squash merging, and either 0 required approvals, a GitHub App the gate acts as (FIXDINGS_APP_CLIENT_ID + FIXDINGS_APP_PRIVATE_KEY, optional), or the Actions setting that lets GitHub Actions approve pull requests (the gate approves before it merges).",
