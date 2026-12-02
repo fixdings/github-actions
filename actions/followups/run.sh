@@ -87,5 +87,12 @@ f=$(mktemp)
 printf 'Review findings still open when #%s merged. From the final review: %s\n\n%s\n' \
   "$PR" "${comment_url:-$run_url}" "$leftovers" > "$f"
 issue=$(gh issue create --title "$TITLE" --body-file "$f")
+# 5. The PR's milestone, when it has one, by number from the event: the REST field takes a closed
+#    milestone too, where `gh issue create --milestone` resolves a name. The issue is filed
+#    already, so a refusal is a warning.
+if [ -n "$MILESTONE" ]; then
+  gh api -X PATCH "repos/$GH_REPO/issues/${issue##*/}" -F milestone="$MILESTONE" > /dev/null \
+    || echo "::warning::Could not put $issue on PR #$PR's milestone."
+fi
 gh pr comment "$PR" --body "Follow-ups filed: $issue"
 echo "Filed PR #$PR's follow-ups: $issue"

@@ -696,12 +696,13 @@ test("the review workflow checks out the PR head sha, not the merge ref", () => 
 test("no gh api call in a workflow adds a parameter, which would flip it to POST", () => {
   // The auto-merge gate too (defined below): its reads are all GETs, and a `-f since=…` there
   // would POST to the comments endpoint and create nothing but a 404 and a gate-error stop.
-  // A call that spells `-X POST` or `-X PUT` meant to write (the gate's approval, its dismissal) and is exempt. Lines
+  // A call that spells `-X POST`, `-X PUT` or `-X PATCH` meant to write (the gate's approval, its dismissal, the
+  // follow-up issue's milestone) and is exempt. Lines
   // continued with a trailing `\` are joined first, so a parameter on the next line is seen too.
   const libs = readdirSync(join(REPO_DIR, ACTIONS_DIR, "lib")).filter((n) => n.endsWith(".sh")).map((n) => `${ACTIONS_DIR}lib/${n}`);
   for (const wf of [...REUSABLE.map((f) => REUSABLE_DIR + f), ...ACTIONS.map((a) => `${ACTIONS_DIR}${a}/run.sh`), ...libs]) {
     for (const line of readWorkflow(wf).replace(/\\\n/g, " ").split("\n")) {
-      if (!line.includes("gh api") || /gh api\s+-X (?:POST|PUT)\s/.test(line)) continue;
+      if (!line.includes("gh api") || /gh api\s+-X (?:POST|PUT|PATCH)\s/.test(line)) continue;
       assert.doesNotMatch(
         line,
         / -(?:f|F|-field|-raw-field) /,
@@ -1859,8 +1860,10 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
     'echo "$*" >> "$FAKE_DIR/calls"',
     'case "$1" in',
     "  api)",
-    '    shift; jq=""; url=""; paged=""',
-    '    while [ $# -gt 0 ]; do case "$1" in --paginate) paged=1 ;; --jq) jq=$2; shift ;; *) url=$1 ;; esac; shift; done',
+    '    shift; jq=""; url=""; paged=""; method=""; fields=""',
+    '    while [ $# -gt 0 ]; do case "$1" in --paginate) paged=1 ;; --jq) jq=$2; shift ;; -X) method=$2; shift ;; -F) fields="$fields $2"; shift ;; *) url=$1 ;; esac; shift; done',
+    // Step 5's milestone: recorded, or refused when FAKE_PATCH_FAIL is set.
+    '    if [ "$method" = PATCH ]; then [ -n "$FAKE_PATCH_FAIL" ] && { echo "gh: HTTP 422" >&2; exit 1; }; echo "$url$fields" >> "$FAKE_DIR/patched"; exit 0; fi',
     "    f=\"$FAKE_DIR/api/$(printf '%s' \"$url\" | tr -c 'A-Za-z0-9' '_')\"",
     '    [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }',
     '    if [ -n "$jq" ]; then exec jq -r "$jq" "$f"; else cat "$f"; fi ;;',
@@ -1872,7 +1875,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
     "  pr) ;;",
     "esac",
   ].join("\n");
-  const run = ({ over = {}, issues = [], issueFail = false } = {}) => {
+  const run = ({ over = {}, issues = [], issueFail = false, milestone = "", patchFail = false } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "followups-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -1885,10 +1888,10 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
         input: actionScript("followups"), encoding: "utf8", cwd: dir,
         env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, GITHUB_ACTION_PATH: actionPath("followups"), TMPDIR: dir,
           GH_TOKEN: "x", GH_REPO: "o/r", PR: "7", HEAD_BRANCH: "feat&x",
-          FAKE_ISSUES: JSON.stringify(issues), FAKE_ISSUE_FAIL: issueFail ? "1" : "" },
+          FAKE_ISSUES: JSON.stringify(issues), FAKE_ISSUE_FAIL: issueFail ? "1" : "", MILESTONE: milestone, FAKE_PATCH_FAIL: patchFail ? "1" : "" },
       });
       const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
-      return { status: r.status, log: r.stdout + r.stderr, calls: read("calls"), issue: read("issue") };
+      return { status: r.status, log: r.stdout + r.stderr, calls: read("calls"), issue: read("issue"), patched: read("patched") };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1902,6 +1905,16 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   assert.match(filed.issue, /\n- \[ \] \[blocking\] \(80\) \*\*Race\*\* `a\.js:3`\n {2}its scenario, see #​12 and @​owner\n- \[ \] \[non-blocking\] \(50\) a nit\n$/,
     "every open finding, blocking too; no mention or cross-reference survives");
   assert.match(filed.calls, /pr comment 7 --body Follow-ups filed: https:\/\/github\.com\/o\/r\/issues\/900/, "linked on the PR");
+  assert.equal(filed.patched, "", "a PR with no milestone sets none");
+
+  // The PR's milestone goes on the issue, by number; a refusal leaves the issue filed and linked.
+  const onMilestone = run({ milestone: "4" });
+  assert.equal(onMilestone.status, 0, onMilestone.log);
+  assert.equal(onMilestone.patched, "repos/o/r/issues/900 milestone=4\n", "the issue joins the PR's milestone");
+  const offMilestone = run({ milestone: "4", patchFail: true });
+  assert.equal(offMilestone.status, 0, offMilestone.log);
+  assert.match(offMilestone.log, /::warning::Could not put https:\/\/github\.com\/o\/r\/issues\/900 on PR #7's milestone\./);
+  assert.match(offMilestone.calls, /pr comment 7 --body Follow-ups filed:/, "still linked on the PR");
 
   // A re-run finds the issue by its exact title; `#70`'s issue is not this PR's.
   const other = run({ issues: [{ title: "Review follow-ups from #70", url: "https://github.com/o/r/issues/5" }] });
