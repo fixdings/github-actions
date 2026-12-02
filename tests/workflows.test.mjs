@@ -925,6 +925,9 @@ test("the review prompt tags every finding and reports from 50, blocking from 75
   assert.match(src, /`\[blocking\]` when it scored 75 or above/, "the blocking tag and its threshold");
   assert.match(src, /`\[non-blocking\]` when it scored 50–74/, "the non-blocking tag and its band");
   assert.match(src, /ONE bullet that carries its score and a tag/, "one bullet per finding, score and tag on it");
+  // followups.yml files every tagged bullet of the last comment, so a resolved one must lose its tag.
+  assert.match(src, /A fixed or answered one goes on a PLAIN bullet with no `\[blocking\]` or `\[non-blocking\]` tag and no score/,
+    "a resolved finding is untagged, or the merge files it as open");
   assert.match(src, /report every finding scored 50 or above/, "the reporting floor is 50, so the issue after a merge carries the rest");
   assert.doesNotMatch(src, /report only those at 75 or above/, "the old 75 reporting floor is gone");
   // The anchors are what the tags are cut from; lowering the floor must not have dropped them.

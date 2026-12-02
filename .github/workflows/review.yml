@@ -247,7 +247,10 @@ jobs:
             over again from scratch. Every earlier finding still needs one line saying where it
             now stands — fixed, answered here, or STILL OPEN. An open one must be restated, not
             dropped: whoever reads this round takes its list as the whole list, so a finding you
-            omit because you already said it once is a finding that merges. Do not ask to undo
+            omit because you already said it once is a finding that merges. A fixed or answered
+            one goes on a PLAIN bullet with no `[blocking]` or `[non-blocking]` tag and no score,
+            for example `- Fixed since round 1: what it was, the commit that fixed it`: once the
+            PR merges, every tagged bullet in your last comment is filed as an open follow-up. Do not ask to undo
             what an earlier round asked for unless the result is itself a defect, and say so
             when you do.
             <review_comments> carries only FORMAL PR reviews — the kind submitted through the
