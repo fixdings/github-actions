@@ -1,0 +1,41 @@
+name: Claude Review Follow-ups
+
+# Files the findings a merged PR's last review left open — `[blocking]` and `[non-blocking]`
+# alike, since a person may merge past either — as ONE issue, `Review follow-ups from #<n>`,
+# and links it on the PR with `Follow-ups filed: <url>`. A PR no review ran on, or whose last
+# review found nothing, files nothing; a PR whose issue exists already is skipped, so a re-run
+# never files twice.
+#
+# Called from a repo's `.github/workflows/claude-review-followups.yml` on `pull_request`
+# `closed`; that caller owns the trigger, `concurrency` and the job `permissions`. The job reads
+# the PR through the API only and checks out no PR code. A merge made with GITHUB_TOKEN starts
+# no workflow, so a PR merged that way files nothing: the gate merges with its app token.
+on:
+  workflow_call:
+
+jobs:
+  file:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # `actions: read`: the review's runs. `issues: write`: the issue. `pull-requests: write`:
+    # the link on the PR.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # This repo's actions/ at the commit of THIS workflow file, as every reusable workflow here.
+      - name: Check out this workflow's actions
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .fixdings-actions
+          sparse-checkout: actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: File the review's follow-ups
+        uses: ./.fixdings-actions/actions/followups

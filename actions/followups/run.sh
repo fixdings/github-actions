@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Run by actions/followups/action.yml once a PR has merged. Files every finding the PR's last
+# review left open as ONE issue, a `- [ ]` item each, and links it on the PR. A PR no review ran
+# on, or whose last review found nothing, files nothing. A failed read fails the job: the PR is
+# merged either way, and a re-run is safe, since a PR whose issue exists is skipped.
+set -eo pipefail
+# Shared with the other actions: actions/lib/, in the same sparse checkout.
+. "$GITHUB_ACTION_PATH/../lib/run-comment.sh"
+
+# The review caller's path, the interface the fixer and the gate pin too.
+REVIEW_WORKFLOW_FILE='claude-code-review.yml'
+# The issue's title; an issue already carrying it is what makes a re-run a no-op.
+TITLE="Review follow-ups from #$PR"
+
+# Every `[blocking]` or `[non-blocking]` list item outside a code fence (any marker, a bolded
+# tag, nested or not), as a `- [ ]` item, with the lines indented past its marker that continue
+# it, dedented by the marker's own indent. A blank line inside an item is held, and printed only
+# if a continuation follows. A fence that opens inside an item holds everything up to its closing
+# fence, column-0 code too (re-indented to the fence, so the filed item keeps it): otherwise the
+# closing fence would open a top-level one that swallows every later finding. Any other line
+# ends the item. The verdict comment restates every finding still open, so it alone is the list.
+# No apostrophe inside: the program is one single-quoted shell word.
+FOLLOWUPS_AWK='
+function lead(s) { match(s, /^[[:space:]]*/); return RLENGTH }
+function out(s) { if (lead(s) >= ind) return substr(s, ind + 1); sub(/^[[:space:]]+/, "", s); return s }
+{ sub(/\r$/, "") }
+inner {
+  s = out($0)
+  if (s ~ /[^[:space:]]/ && lead(s) < find) s = substr(pad, 1, find) s
+  print s
+  if ($0 ~ /^[[:space:]]*```/) inner = 0
+  next
+}
+on && /^[[:space:]]*$/ { held = held "\n"; next }
+!fence && /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+(\*\*)?\[(non-)?blocking\]/ {
+  held = ""; on = 1; ind = lead($0)
+  sub(/^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+/, "- [ ] "); print; next
+}
+on && lead($0) > ind {
+  printf "%s", held; held = ""; s = out($0); print s
+  if (s ~ /^[[:space:]]*```/) { inner = 1; find = lead(s); pad = sprintf("%" find "s", "") }
+  next
+}
+{ held = "" }
+/^[[:space:]]*```/ { fence = !fence; on = 0; next }
+fence { next }
+{ on = 0 }'
+
+# 1. Already filed (a re-run): nothing to do. The search matches words, so `#7` also finds
+#    `#70`; the exact title decides.
+found=$(gh issue list --state all --search "\"$TITLE\" in:title" --json title,url)
+filed=$(printf '%s' "$found" | jq -r --arg t "$TITLE" '[.[] | select(.title == $t)] | first // {} | .url // ""')
+if [ -n "$filed" ]; then
+  echo "PR #$PR's follow-ups are filed already: $filed"
+  exit 0
+fi
+
+# 2. The PR's last successful review run. A run carries its PR only when the head is in this
+#    repo, so a fork PR (whose review gets no secrets) finds none. A branch name may hold `&`,
+#    so it is encoded into the query.
+branch=$(jq -rn --arg b "$HEAD_BRANCH" '$b | @uri')
+run=$(gh api "repos/$GH_REPO/actions/workflows/$REVIEW_WORKFLOW_FILE/runs?event=pull_request&status=success&branch=$branch&per_page=100" \
+  --jq "[.workflow_runs[] | select(any(.pull_requests[]?; .number == $PR))] | sort_by(.run_started_at) | last // empty | [.id, .run_started_at, .html_url] | @tsv")
+if [ -z "$run" ]; then
+  echo "No review ran on PR #$PR: nothing to file."
+  exit 0
+fi
+IFS=$'\t' read -r run_id run_started run_url <<< "$run"
+
+# 3. That run's tracking comment: actions/lib/run-comment.sh, the selection the verify step and
+#    the gate use.
+comment=$(run_comment "$GH_REPO" "$PR" "$run_id" "$run_started")
+body=$(printf '%s' "$comment" | jq -r '.body // ""')
+comment_url=$(printf '%s' "$comment" | jq -r '.html_url // ""')
+
+# 4. The open findings. Text goes through files only — it quotes the diff. A zero-width space
+#    after each `@` and before each `#<digit>` keeps the model's text from pinging people or
+#    cross-referencing issues nobody reviewed.
+zw=$(printf '\342\200\213')
+leftovers=$(printf '%s\n' "$body" | awk "$FOLLOWUPS_AWK" | sed -e "s/@/@$zw/g" -e "s/#\([0-9]\)/#$zw\1/g")
+if [ -z "$leftovers" ]; then
+  echo "PR #$PR's last review left no finding open: nothing to file."
+  exit 0
+fi
+
+f=$(mktemp)
+printf 'Review findings still open when #%s merged. From the final review: %s\n\n%s\n' \
+  "$PR" "${comment_url:-$run_url}" "$leftovers" > "$f"
+issue=$(gh issue create --title "$TITLE" --body-file "$f")
+gh pr comment "$PR" --body "Follow-ups filed: $issue"
+echo "Filed PR #$PR's follow-ups: $issue"

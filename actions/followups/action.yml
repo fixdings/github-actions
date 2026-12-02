@@ -1,0 +1,12 @@
+name: File the review's follow-ups
+description: Files the findings a merged PR's last review left open as one issue, and links it on the PR.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

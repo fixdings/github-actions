@@ -1,0 +1,22 @@
+name: Claude Review Follow-ups
+
+# Caller only: the workflow itself is fixdings/github-actions' followups.yml. It files the
+# findings a merged PR's last review left open as one issue; the called job's `if` admits a
+# merge only.
+on:
+  pull_request:
+    types: [closed]
+
+concurrency:
+  group: claude-review-followups-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  file:
+    # The ceiling for the called job, which can only narrow it.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: fixdings/github-actions/.github/workflows/followups.yml@v2

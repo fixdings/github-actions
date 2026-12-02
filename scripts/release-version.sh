@@ -21,6 +21,7 @@ set -eo pipefail
 # tests/release.test.mjs holds the workflow list equal to every `workflow_call` file.
 SHIPPED=(
   .github/workflows/auto-merge.yml
+  .github/workflows/followups.yml
   .github/workflows/review-fix.yml
   .github/workflows/review.yml
   .github/workflows/tag.yml

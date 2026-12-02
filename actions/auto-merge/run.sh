@@ -42,38 +42,6 @@ VERDICT_AWK='
 { sub(/\r$/, ""); sub(/[[:space:]]+$/, "") }
 /^[[:space:]]*```/ { fence = !fence; next }
 !fence && /^VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$/ { print }'
-# Step 11's list: every `[non-blocking]` list item outside a code fence (any marker, a
-# bolded tag, nested or not), as a `- [ ]` item, with the lines indented past its marker
-# that continue it, dedented by the marker's own indent. A blank line inside an item is
-# held, and printed only if a continuation follows. A fence that opens inside an item
-# holds everything up to its closing fence, column-0 code too (re-indented to the fence,
-# so the filed item keeps it): otherwise the closing fence would open a top-level one
-# that swallows every later finding. Any other line ends the item.
-FOLLOWUPS_AWK='
-function lead(s) { match(s, /^[[:space:]]*/); return RLENGTH }
-function out(s) { if (lead(s) >= ind) return substr(s, ind + 1); sub(/^[[:space:]]+/, "", s); return s }
-{ sub(/\r$/, "") }
-inner {
-  s = out($0)
-  if (s ~ /[^[:space:]]/ && lead(s) < find) s = substr(pad, 1, find) s
-  print s
-  if ($0 ~ /^[[:space:]]*```/) inner = 0
-  next
-}
-on && /^[[:space:]]*$/ { held = held "\n"; next }
-!fence && /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+(\*\*)?\[non-blocking\]/ {
-  held = ""; on = 1; ind = lead($0)
-  sub(/^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+/, "- [ ] "); print; next
-}
-on && lead($0) > ind {
-  printf "%s", held; held = ""; s = out($0); print s
-  if (s ~ /^[[:space:]]*```/) { inner = 1; find = lead(s); pad = sprintf("%" find "s", "") }
-  next
-}
-{ held = "" }
-/^[[:space:]]*```/ { fence = !fence; on = 0; next }
-fence { next }
-{ on = 0 }'
 # A land PR body's `## Members` section: the lines after its heading, up to the next
 # `## ` heading. It becomes the land squash's commit body.
 MEMBERS_AWK='
@@ -168,15 +136,6 @@ trusted_bot() {
   [ "$REPO_PRIVATE" = true ] && [ -n "$pr_author_login" ] || return 1
   case "$pr_author_login" in
     "$TOKEN_BOT" | "$CLAUDE_BOT" | "$DEPENDABOT_BOT" | "$GATE_BOT" | "$RELEASER_BOT") return 0 ;;
-  esac
-  return 1
-}
-
-# claude.yml's own PR (`gh pr create` from an issue): `claude[bot]` from a `claude/` branch in
-# a private repo, which `trusted_bot` admits. Step 11 files such a PR's leftovers.
-claude_exception() {
-  case "$REPO_PRIVATE/$pr_author_login/$pr_head_ref" in
-    "true/$CLAUDE_BOT/claude/"*) return 0 ;;
   esac
   return 1
 }
@@ -296,11 +255,9 @@ changes=$(printf '%s' "$reviews" | jq -s "$REVIEWS_JQ") || fail reviews
 # 6. The verdict, from this run's tracking comment — actions/lib/run-comment.sh, the verify
 #    step's own selection, paged from the run's start. A failed run has no verdict to read.
 verdicts=""
-comment_url=""
 if [ "$RUN_CONCLUSION" = success ]; then
   comment=$(run_comment "$GH_REPO" "$PR" "$RUN_ID" "$RUN_STARTED_AT") || fail review-comment
   body=$(printf '%s' "$comment" | jq -r '.body // ""') || fail review-comment
-  comment_url=$(printf '%s' "$comment" | jq -r '.html_url // ""') || fail review-comment
   verdicts=$(printf '%s\n' "$body" | awk "$VERDICT_AWK")
 fi
 
@@ -479,29 +436,4 @@ elif ! gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$HEAD_BRANCH"; then
   echo "::warning::Could not delete branch $HEAD_BRANCH; delete it by hand."
 fi
 [ -z "$skip" ] || echo "::notice::Kept branch $HEAD_BRANCH: $skip."
-
-# 11. File the leftovers of claude.yml's own PR (2.9's exception). A person's PR has
-#     `watch-pr` to file its non-blocking findings after the merge; this one had nobody
-#     watching, so they would live only in a closed PR's comment. The verdict comment
-#     restates every finding still open, so it alone is the list: each `[non-blocking]`
-#     item outside a code fence, with its indented continuation lines. Text goes through
-#     files only — it quotes the diff. A zero-width space after each `@` and before each
-#     `#<digit>` keeps the model's text from pinging people or cross-referencing issues
-#     nobody reviewed. Merged already, so a failure is a warning.
-admitted=""
-case "$author" in OWNER | MEMBER | COLLABORATOR) ;; *) claude_exception && admitted=yes ;; esac
-if [ -n "$admitted" ]; then
-  zw=$(printf '\342\200\213')
-  leftovers=$(printf '%s\n' "$body" | awk "$FOLLOWUPS_AWK" | sed -e "s/@/@$zw/g" -e "s/#\([0-9]\)/#$zw\1/g")
-  if [ -n "$leftovers" ]; then
-    review_link=${comment_url:-$run_link}
-    f=$(mktemp)
-    printf 'Non-blocking review findings left open when the auto-merge gate merged #%s (opened by claude.yml, so no `watch-pr` filed them). From the final review: %s\n\n%s\n' \
-      "$PR" "$review_link" "$leftovers" > "$f"
-    if issue=$(gh issue create --title "Review follow-ups from #$PR" --body-file "$f"); then
-      gh pr comment "$PR" --body "Follow-ups filed: $issue" || echo "::warning::Could not link the follow-up issue on PR #$PR."
-    else
-      echo "::warning::Could not file PR #$PR's non-blocking findings; they are in the review comment: $review_link"
-    fi
-  fi
-fi
+# The review's open findings are filed by followups.yml, on the merge's `closed` event.
