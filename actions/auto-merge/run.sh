@@ -70,7 +70,7 @@ comment_body() {
   local todo
   case "$1" in
     needs-human) todo="Review the listed paths or the author's change yourself; merge it, or push and play." ;;
-    review-failed) todo="Open the review run (linked above); fix the cause and re-run it, then play." ;;
+    review-failed) todo="Open the review run (linked above); fix the cause and re-run it, then play. A re-run keeps the workflow version the run started with, so a failure a new release fixes needs a fresh run instead: push to the branch, or close and reopen the PR." ;;
     merge-refused) todo="Fix the named check or refusal, then play." ;;
     changes-requested) todo="Answer the reviewer's request, push, then play." ;;
     gate-error) todo="Re-run the gate run (linked above), or merge it yourself." ;;
