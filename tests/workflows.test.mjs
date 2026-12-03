@@ -136,6 +136,38 @@ test("no workflow holds an empty expression, which GitHub rejects", () => {
   assert.ok(files >= 4 + ACTIONS.length, `expected the workflow and action files, found ${files}`);
 });
 
+// A plain (unquoted) scalar may not contain `: ` — YAML reads it as a nested mapping and the
+// runner refuses the whole file ("Mapping values are not allowed in this context"). An output
+// description quoting `VERDICT: CLEAN` killed review-verify for every caller on v2 (#32). The
+// suite has no YAML parser, so check the one-line plain values directly, skipping block-scalar
+// bodies (`run: |`, `prompt: |`), which may hold anything.
+test("no one-line plain scalar holds `: `, which GitHub rejects", () => {
+  const files = [
+    ...readdirSync(join(REPO_DIR, REUSABLE_DIR)).filter((n) => /\.ya?ml$/.test(n)).map((n) => REUSABLE_DIR + n),
+    ...ACTIONS.map((a) => `${ACTIONS_DIR}${a}/action.yml`),
+    ...readdirSync(join(REPO_DIR, "callers")).filter((n) => /\.ya?ml$/.test(n)).map((n) => `callers/${n}`),
+  ];
+  for (const f of files) {
+    let blockIndent = -1; // indent of the key that opened a block scalar; its body is deeper
+    for (const [i, line] of readWorkflow(f).split("\n").entries()) {
+      const indent = line.search(/\S/);
+      if (blockIndent >= 0) {
+        if (indent === -1 || indent > blockIndent) continue;
+        blockIndent = -1;
+      }
+      const m = line.match(/^(\s*(?:- )?)[\w.-]+:\s+(.*)$/);
+      if (!m) continue;
+      const value = m[2];
+      if (/^[|>][-+]?\d*\s*(#.*)?$/.test(value)) {
+        blockIndent = indent;
+        continue;
+      }
+      if (/^['"[{&*!#]/.test(value)) continue;
+      assert.doesNotMatch(value, /:\s/, `${f}:${i + 1}: an unquoted value holding \`: \` — GitHub rejects the whole file:\n    ${line.trim()}`);
+    }
+  }
+});
+
 test("every action script and workflow `run:` block is valid shell", () => {
   let checked = 0;
   const shells = [

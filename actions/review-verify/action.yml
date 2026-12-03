@@ -15,7 +15,7 @@ inputs:
     required: true
 outputs:
   verdict:
-    description: The comment's verdict line (`VERDICT: CLEAN` or `VERDICT: BLOCKING <k>`) once the round is verified; empty otherwise.
+    description: "The comment's verdict line (`VERDICT: CLEAN` or `VERDICT: BLOCKING <k>`) once the round is verified; empty otherwise."
     value: ${{ steps.run.outputs.verdict }}
 runs:
   using: composite
