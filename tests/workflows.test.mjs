@@ -1847,11 +1847,15 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   const review = (findings) => ({ id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
     html_url: "https://github.com/o/r/pull/7#issuecomment-1",
     body: `Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 2 of 3 · VERDICT: BLOCKING 1\n\n${findings}\n\nVERDICT: BLOCKING 1` });
+  const COMMITS = "repos/o/r/pulls/7/commits?per_page=100";
+  // As GitHub returns them once the PR is closed: no run names its PR. Run 100 is a later PR's,
+  // from the same branch name; only the commits tell them apart.
   const base = {
+    [COMMITS]: [{ sha: "a1" }, { sha: "b2" }],
     [RUNS]: { workflow_runs: [
-      { id: 98, run_started_at: "2026-10-05T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/98", pull_requests: [{ number: 7 }] },
-      { id: 99, run_started_at: STARTED, html_url: "https://github.com/o/r/actions/runs/99", pull_requests: [{ number: 7 }] },
-      { id: 100, run_started_at: "2026-10-07T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/100", pull_requests: [{ number: 70 }] },
+      { id: 98, head_sha: "a1", run_started_at: "2026-10-05T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/98", pull_requests: [] },
+      { id: 99, head_sha: "b2", run_started_at: STARTED, html_url: "https://github.com/o/r/actions/runs/99", pull_requests: [] },
+      { id: 100, head_sha: "c3", run_started_at: "2026-10-07T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/100", pull_requests: [] },
     ] },
     [COMMENTS]: [review("- [blocking] (80) **Race** `a.js:3`\n  its scenario, see #12 and @owner\n- [non-blocking] (50) a nit")],
   };
