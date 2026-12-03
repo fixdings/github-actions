@@ -13,10 +13,15 @@ inputs:
   round-budget:
     description: The round step's `budget`.
     required: true
+outputs:
+  verdict:
+    description: The comment's verdict line (`VERDICT: CLEAN` or `VERDICT: BLOCKING <k>`) once the round is verified; empty otherwise.
+    value: ${{ steps.run.outputs.verdict }}
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: run
+      shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}

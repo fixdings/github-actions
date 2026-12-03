@@ -982,6 +982,23 @@ test("the verify step fails a finished checklist with no verdict line, by the ga
   assert.match(verifyScript(), /if \[ "\$nverdicts" -ne 1 \]; then\n\s*echo "::error::[^"]*UNREVIEWED[^"]*"\n\s*exit 1/);
 });
 
+// The run's conclusion is the verdict: a verified BLOCKING round fails the run, last, so it dumps
+// no transcript, and nothing but the verify step's checked line decides it.
+test("the review run fails on a verified BLOCKING verdict, as its last step", () => {
+  const steps = stepBlocks(readWorkflow(REVIEW_WF));
+  const last = steps.at(-1);
+  assert.match(last, /- name: Fail the round on a blocking verdict\n/, "the verdict step is the last step");
+  // `contains`: the verified verdict is `VERDICT: CLEAN` or `VERDICT: BLOCKING <k>`, and a `: ` in
+  // the expression would not parse as YAML.
+  assert.match(last, /\n\s*if: \$\{\{ contains\(steps\.verify\.outputs\.verdict, 'BLOCKING'\) \}\}\n/);
+  assert.match(last, /\n\s*VERDICT: \$\{\{ steps\.verify\.outputs\.verdict \}\}\n[\s\S]*exit 1\n/);
+  assert.doesNotMatch(last.split("run: |")[1], /\$\{\{/, "the run block reads the verdict from env only");
+  assert.ok(steps.some((s) => /- name: Verify the review actually completed\n\s*id: verify\n/.test(s)), "the verify step carries id: verify");
+  assert.match(actionYml("review-verify"), /\n {2}verdict:\n[\s\S]*value: \$\{\{ steps\.run\.outputs\.verdict \}\}\n[\s\S]*- id: run\n/);
+  // Set only past every check: the success echo is the line before it.
+  assert.match(verifyScript(), /echo "Review completed:[^\n]*\n(?:#[^\n]*\n)*echo "verdict=\$verdicts" >> "\$\{GITHUB_OUTPUT:-\/dev\/null\}"\n?$/);
+});
+
 // The verdict and status checks run as shipped, from the verdict count to the success echo, so a
 // comment that keeps `Reviewing…`, repeats or malforms the status line, or disagrees with the
 // comment's verdict line fails the round (#490) — and a good one passes.
@@ -1216,6 +1233,13 @@ test("the gate's decision over fixtures: order, staleness first, no label for a 
   assert.equal(run({ ...claudePr, hits: ".github/workflows/x.yml" }), "needs-human sensitive-approve", "a sensitive path still stops it");
   // 2.10: a failed run, and a successful one with no single verdict.
   assert.equal(run({ RUN_CONCLUSION: "failure", verdicts: "" }), "review-failed run");
+  // review.yml fails a BLOCKING round on purpose: that red run is the rounds', not a failed review.
+  assert.equal(run({ RUN_CONCLUSION: "failure", verdicts: "VERDICT: BLOCKING 2" }), "skip blocking", "a red BLOCKING round is skipped");
+  assert.equal(run({ RUN_CONCLUSION: "failure", verdicts: "VERDICT: BLOCKING 2", changes: "1" }), "changes-requested",
+    "a red BLOCKING round keeps a green one's precedence");
+  for (const verdicts of ["VERDICT: CLEAN", "VERDICT: BLOCKING 1\nVERDICT: BLOCKING 1", "VERDICT: CLEAN\nVERDICT: BLOCKING 1"]) {
+    assert.equal(run({ RUN_CONCLUSION: "failure", verdicts }), "review-failed run", `a red run with ${JSON.stringify(verdicts)} failed`);
+  }
   assert.equal(run({ verdicts: "" }), "review-failed verdict", "no verdict is no longer a quiet skip");
   assert.equal(run({ verdicts: "VERDICT: CLEAN\nVERDICT: BLOCKING 1" }), "review-failed verdict", "two verdicts are none");
   // 2.2 before 2.10: a stale failed run gets no label, whatever else is wrong with it.
@@ -1661,6 +1685,11 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   assert.match(failed.comment, /https:\/\/github\.com\/o\/r\/actions\/runs\/99/, "the review run's link");
   assert.ok(failed.labels && !failed.merged);
 
+  // A red BLOCKING round: the review's own comment speaks, the gate says nothing.
+  const redBlocking = gate({ conclusion: "failure", over: blocking });
+  assert.equal(redBlocking.status, 0, redBlocking.log);
+  assert.ok(!redBlocking.comment && !redBlocking.labels && !redBlocking.merged, `a red BLOCKING round is left to the rounds:\n${redBlocking.log}`);
+
   const stale = gate({ conclusion: "failure", over: { "repos/o/r/pulls/7": { ...base["repos/o/r/pulls/7"], head: { sha: "new" } } } });
   assert.equal(stale.status, 0, stale.log);
   assert.ok(!stale.comment && !stale.labels && !stale.merged, "a stale run leaves no comment, no label, no merge");
@@ -1842,7 +1871,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
 
   const STARTED = "2026-10-06T10:00:00Z";
   const key = (url) => url.replace(/[^A-Za-z0-9]/g, "_");
-  const RUNS = "repos/o/r/actions/workflows/claude-code-review.yml/runs?event=pull_request&status=success&branch=feat%26x&per_page=100";
+  const RUNS = "repos/o/r/actions/workflows/claude-code-review.yml/runs?event=pull_request&status=completed&branch=feat%26x&per_page=100";
   const COMMENTS = `repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`;
   const review = (findings) => ({ id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
     html_url: "https://github.com/o/r/pull/7#issuecomment-1",
@@ -1853,9 +1882,11 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   const base = {
     [COMMITS]: [{ sha: "a1" }, { sha: "b2" }],
     [RUNS]: { workflow_runs: [
-      { id: 98, head_sha: "a1", run_started_at: "2026-10-05T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/98", pull_requests: [] },
-      { id: 99, head_sha: "b2", run_started_at: STARTED, html_url: "https://github.com/o/r/actions/runs/99", pull_requests: [] },
-      { id: 100, head_sha: "c3", run_started_at: "2026-10-07T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/100", pull_requests: [] },
+      // Run 99 is red because its verdict is BLOCKING (review.yml's last step); run 101 was cancelled.
+      { id: 98, conclusion: "success", head_sha: "a1", run_started_at: "2026-10-05T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/98", pull_requests: [] },
+      { id: 99, conclusion: "failure", head_sha: "b2", run_started_at: STARTED, html_url: "https://github.com/o/r/actions/runs/99", pull_requests: [] },
+      { id: 100, conclusion: "success", head_sha: "c3", run_started_at: "2026-10-07T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/100", pull_requests: [] },
+      { id: 101, conclusion: "cancelled", head_sha: "b2", run_started_at: "2026-10-06T11:00:00Z", html_url: "https://github.com/o/r/actions/runs/101", pull_requests: [] },
     ] },
     [COMMENTS]: [review("- [blocking] (80) **Race** `a.js:3`\n  its scenario, see #12 and @owner\n- [non-blocking] (50) a nit")],
   };
@@ -1929,6 +1960,19 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   const unreviewed = run({ over: { [RUNS]: { workflow_runs: [] } } });
   assert.ok(unreviewed.status === 0 && !/issue create/.test(unreviewed.calls), `no review, nothing filed:\n${unreviewed.log}`);
   assert.match(unreviewed.log, /No review ran on PR #7/);
+  // A newer failed run that never wrote a verdict did not finish: the round before it stands.
+  const EARLIER = "repos/o/r/issues/7/comments?per_page=100&since=2026-10-05T10:00:00Z";
+  const crashed = run({ over: {
+    [COMMENTS]: [{ ...review(""), body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 3 of 3 · Reviewing…" }],
+    [EARLIER]: [{ ...review("- [blocking] (75) Older"), html_url: "https://github.com/o/r/pull/7#issuecomment-0",
+      body: review("- [blocking] (75) Older").body.replace("runs/99", "runs/98") }] } });
+  assert.equal(crashed.status, 0, crashed.log);
+  assert.match(crashed.issue, /From the final review: https:\/\/github\.com\/o\/r\/pull\/7#issuecomment-0\n\n- \[ \] \[blocking\] \(75\) Older\n$/,
+    `the last finished round is filed:\n${crashed.log}`);
+  const neverFinished = run({ over: { [RUNS]: { workflow_runs: [base[RUNS].workflow_runs[1]] },
+    [COMMENTS]: [{ ...review(""), body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)" }] } });
+  assert.ok(neverFinished.status === 0 && !/issue create/.test(neverFinished.calls), neverFinished.log);
+  assert.match(neverFinished.log, /No review of PR #7 finished/);
   const clean = run({ over: { [COMMENTS]: [review("No findings.")] } });
   assert.ok(clean.status === 0 && !/issue create/.test(clean.calls), `no open finding, nothing filed:\n${clean.log}`);
 
@@ -2036,6 +2080,8 @@ test("the fix workflow runs only for claude/ branches, checking out after the au
   const src = readWorkflow(FIX_WORKFLOW);
   assert.match(src, /workflow_run\.path == '\.github\/workflows\/claude-code-review\.yml'/, "the review's path is pinned");
   assert.match(src, /startsWith\(github\.event\.workflow_run\.head_branch, 'claude\/'\)/, "claude/ branches only");
+  assert.match(src, /\(github\.event\.workflow_run\.conclusion == 'success' \|\| github\.event\.workflow_run\.conclusion == 'failure'\)/,
+    "a BLOCKING round fails its review run, so the fixer must admit a failed run");
   const steps = stepBlocks(src);
   const at = (re) => {
     const i = steps.findIndex((s) => re.test(s));

@@ -1,7 +1,8 @@
 name: Claude Auto Merge
 
 # Merges a PR when its review run ends `VERDICT: CLEAN`. A BLOCKING verdict is left to the review
-# rounds (`watch-pr`) and gets no comment here. Every other outcome that is not a merge — a failed
+# rounds (`watch-pr`) and gets no comment here: review.yml fails that run on purpose, and its own
+# comment already lists the findings. Every other outcome that is not a merge — a failed
 # or verdict-less review, a sensitive change, an edited review workflow, an outside author, a
 # human change request, a red check, a refused merge, a failed read — gets the `needs-human` label
 # and one comment opening `**Not merged: <token> — <prose>.**`, the line `watch-pr` reads.
