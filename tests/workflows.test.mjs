@@ -1362,7 +1362,8 @@ test("every needs-human comment opens with its token and says what to do (Req 2.
   // Design § 3's "What the comment tells the user" table, row by row.
   const TODO = {
     "needs-human": /review the listed paths or the author's change yourself; merge it, or push and play/i,
-    "review-failed": /open the review run .*; fix the cause and re-run it, then play/i,
+    // A re-run keeps the run's resolved workflow SHA, so a fixed release needs a fresh run (#34).
+    "review-failed": /open the review run .*; fix the cause and re-run it, then play\. .*re-run keeps the workflow version.*push to the branch, or close and reopen the PR/i,
     "merge-refused": /fix the named check or refusal, then play/i,
     "changes-requested": /answer the reviewer's request, push, then play/i,
     "gate-error": /re-run the gate run .*, or merge it yourself/i,
