@@ -55,12 +55,15 @@ if [ -n "$filed" ]; then
   exit 0
 fi
 
-# 2. The PR's last successful review run. A run carries its PR only when the head is in this
-#    repo, so a fork PR (whose review gets no secrets) finds none. A branch name may hold `&`,
-#    so it is encoded into the query.
+# 2. The PR's last successful review run: one on the PR's branch whose head is one of the PR's
+#    commits. Not by the run's `pull_requests`, which GitHub empties once the PR is closed, and
+#    not by branch alone, which an earlier PR from the same branch name shares. A fork PR's
+#    review gets no secrets, so its run left no comment and step 3 finds nothing. A branch name
+#    may hold `&`, so it is encoded into the query.
+shas=$(gh api "repos/$GH_REPO/pulls/$PR/commits?per_page=100" --paginate --jq '.[].sha' | jq -Rsc 'split("\n") | map(select(length > 0))')
 branch=$(jq -rn --arg b "$HEAD_BRANCH" '$b | @uri')
 run=$(gh api "repos/$GH_REPO/actions/workflows/$REVIEW_WORKFLOW_FILE/runs?event=pull_request&status=success&branch=$branch&per_page=100" \
-  --jq "[.workflow_runs[] | select(any(.pull_requests[]?; .number == $PR))] | sort_by(.run_started_at) | last // empty | [.id, .run_started_at, .html_url] | @tsv")
+  | jq -r --argjson shas "$shas" '[.workflow_runs[] | select(.head_sha | IN($shas[]))] | sort_by(.run_started_at) | last // empty | [.id, .run_started_at, .html_url] | @tsv')
 if [ -z "$run" ]; then
   echo "No review ran on PR #$PR: nothing to file."
   exit 0
