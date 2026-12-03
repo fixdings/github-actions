@@ -235,3 +235,6 @@ if [ "$statuses" != "$want" ]; then
   exit 1
 fi
 echo "Review completed: no unchecked tasks, one verdict line and one status line in run $RUN_ID's review comment."
+# The checked verdict, for review.yml's last step, which fails the run on BLOCKING. Never set on a
+# round this step failed or let through unreviewed, so only a finished review can turn it red.
+echo "verdict=$verdicts" >> "${GITHUB_OUTPUT:-/dev/null}"

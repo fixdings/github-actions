@@ -442,6 +442,7 @@ jobs:
       # agent never got to the end. A ticked checklist is not enough either: the comment must
       # also hold exactly one verdict line and exactly one status line, swapped to match it.
       - name: Verify the review actually completed
+        id: verify
         if: ${{ !cancelled() }}
         uses: ./.fixdings-actions/actions/review-verify
         with:
@@ -464,3 +465,16 @@ jobs:
         uses: ./.fixdings-actions/actions/review-transcript
         with:
           execution-file: ${{ steps.review.outputs.execution_file }}
+
+      # The run's conclusion is the verdict: green on CLEAN, red on BLOCKING, so a required check
+      # holds a blocked PR. Last, so a red run from here dumps no transcript (the step above runs
+      # on failure()). The gate, the fixer and the follow-ups filer read a failed run whose comment
+      # holds one BLOCKING verdict as a blocked round, and any other failed run as unreviewed. The
+      # verdict is the verify step's checked line, never the comment's text.
+      - name: Fail the round on a blocking verdict
+        if: ${{ contains(steps.verify.outputs.verdict, 'BLOCKING') }}
+        env:
+          VERDICT: ${{ steps.verify.outputs.verdict }}
+        run: |
+          echo "::error::$VERDICT: the review found blocking findings. Its comment on the PR lists them; fix them and push, and the next round reviews again."
+          exit 1

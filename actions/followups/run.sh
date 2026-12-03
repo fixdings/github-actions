@@ -55,26 +55,36 @@ if [ -n "$filed" ]; then
   exit 0
 fi
 
-# 2. The PR's last successful review run: one on the PR's branch whose head is one of the PR's
-#    commits. Not by the run's `pull_requests`, which GitHub empties once the PR is closed, and
-#    not by branch alone, which an earlier PR from the same branch name shares. A fork PR's
-#    review gets no secrets, so its run left no comment and step 3 finds nothing. A branch name
-#    may hold `&`, so it is encoded into the query.
+# 2. The PR's finished review runs, newest first: those on the PR's branch whose head is one of
+#    the PR's commits. Not by the run's `pull_requests`, which GitHub empties once the PR is
+#    closed, and not by branch alone, which an earlier PR from the same branch name shares. A
+#    failed run counts: review.yml fails a BLOCKING round on purpose. A fork PR's review gets no
+#    secrets, so its run left no comment and step 3 skips it. A branch name may hold `&`, so it
+#    is encoded into the query.
 shas=$(gh api "repos/$GH_REPO/pulls/$PR/commits?per_page=100" --paginate --jq '.[].sha' | jq -Rsc 'split("\n") | map(select(length > 0))')
 branch=$(jq -rn --arg b "$HEAD_BRANCH" '$b | @uri')
-run=$(gh api "repos/$GH_REPO/actions/workflows/$REVIEW_WORKFLOW_FILE/runs?event=pull_request&status=success&branch=$branch&per_page=100" \
-  | jq -r --argjson shas "$shas" '[.workflow_runs[] | select(.head_sha | IN($shas[]))] | sort_by(.run_started_at) | last // empty | [.id, .run_started_at, .html_url] | @tsv')
-if [ -z "$run" ]; then
+runs=$(gh api "repos/$GH_REPO/actions/workflows/$REVIEW_WORKFLOW_FILE/runs?event=pull_request&status=completed&branch=$branch&per_page=100" \
+  | jq -r --argjson shas "$shas" '[.workflow_runs[] | select((.conclusion == "success" or .conclusion == "failure") and (.head_sha | IN($shas[])))] | sort_by(.run_started_at) | reverse[] | [.id, .run_started_at, .html_url] | @tsv')
+if [ -z "$runs" ]; then
   echo "No review ran on PR #$PR: nothing to file."
   exit 0
 fi
-IFS=$'\t' read -r run_id run_started run_url <<< "$run"
 
-# 3. That run's tracking comment: actions/lib/run-comment.sh, the selection the verify step and
-#    the gate use.
-comment=$(run_comment "$GH_REPO" "$PR" "$run_id" "$run_started")
-body=$(printf '%s' "$comment" | jq -r '.body // ""')
-comment_url=$(printf '%s' "$comment" | jq -r '.html_url // ""')
+# 3. The last review that finished: the newest run whose tracking comment (actions/lib/run-comment.sh,
+#    the selection the verify step and the gate use) holds a verdict line. A failed run without one
+#    never finished, so an earlier round's list stands.
+body=""
+while IFS=$'\t' read -r run_id run_started run_url <&3; do
+  comment=$(run_comment "$GH_REPO" "$PR" "$run_id" "$run_started")
+  body=$(printf '%s' "$comment" | jq -r '.body // ""')
+  comment_url=$(printf '%s' "$comment" | jq -r '.html_url // ""')
+  printf '%s\n' "$body" | grep -Eq '^VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)[[:space:]]*$' && break
+  body=""
+done 3<<< "$runs"
+if [ -z "$body" ]; then
+  echo "No review of PR #$PR finished: nothing to file."
+  exit 0
+fi
 
 # 4. The open findings. Text goes through files only — it quotes the diff. A zero-width space
 #    after each `@` and before each `#<digit>` keeps the model's text from pinging people or

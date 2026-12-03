@@ -177,8 +177,12 @@ decide() {
     fi
     return
   fi
-  if [ "$RUN_CONCLUSION" != success ]; then echo "review-failed run"; return; fi
   count=$(printf '%s' "$verdicts" | grep -c . || true)
+  # review.yml fails a finished round on a BLOCKING verdict, so a failed run with one BLOCKING
+  # verdict is a blocked round, not a failed review: it falls through to `skip blocking`.
+  if [ "$RUN_CONCLUSION" != success ] && ! { [ "$count" -eq 1 ] && case "$verdicts" in "VERDICT: BLOCKING "*) true ;; *) false ;; esac; }; then
+    echo "review-failed run"; return
+  fi
   if [ "$count" -ne 1 ]; then echo "review-failed verdict"; return; fi
   if [ "${changes:-0}" != 0 ]; then echo "changes-requested"; return; fi
   if [ "$verdicts" != "VERDICT: CLEAN" ]; then echo "skip blocking"; return; fi
@@ -253,13 +257,11 @@ reviews=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews?per_page=100") || 
 changes=$(printf '%s' "$reviews" | jq -s "$REVIEWS_JQ") || fail reviews
 
 # 6. The verdict, from this run's tracking comment — actions/lib/run-comment.sh, the verify
-#    step's own selection, paged from the run's start. A failed run has no verdict to read.
-verdicts=""
-if [ "$RUN_CONCLUSION" = success ]; then
-  comment=$(run_comment "$GH_REPO" "$PR" "$RUN_ID" "$RUN_STARTED_AT") || fail review-comment
-  body=$(printf '%s' "$comment" | jq -r '.body // ""') || fail review-comment
-  verdicts=$(printf '%s\n' "$body" | awk "$VERDICT_AWK")
-fi
+#    step's own selection, paged from the run's start. Read for a failed run too: review.yml
+#    fails a BLOCKING round, and only its verdict tells that from a review that never finished.
+comment=$(run_comment "$GH_REPO" "$PR" "$RUN_ID" "$RUN_STARTED_AT") || fail review-comment
+body=$(printf '%s' "$comment" | jq -r '.body // ""') || fail review-comment
+verdicts=$(printf '%s\n' "$body" | awk "$VERDICT_AWK")
 
 run_link="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN_ID"
 gate_link="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
