@@ -7,12 +7,15 @@ set -eo pipefail
 
 # 1. The branch's open PR, at the head that failed. A newer push gets its own run, so a stale
 #    failure files nothing. A branch name is only ever quoted. `--head` matches a fork's branch
-#    of the same name too, and a fork can push the same commit: Dependabot's PR is this repo's.
-pr=$(gh pr list --head "$HEAD_BRANCH" --state open --json number,headRefOid,body,isCrossRepository \
-  --jq '[.[] | select(.isCrossRepository | not)] | first // {}')
+#    of the same name too, and a fork can push the same commit: Dependabot's PR is this repo's,
+#    and Dependabot opened it. The run's actor is not checked: a person updating the PR from its
+#    base starts its runs. gh names the app's login `app/dependabot`.
+DEPENDABOT=app/dependabot
+pr=$(gh pr list --head "$HEAD_BRANCH" --state open --json number,headRefOid,body,isCrossRepository,author \
+  --jq "[.[] | select((.isCrossRepository | not) and .author.login == \"$DEPENDABOT\")] | first // {}")
 PR=$(printf '%s' "$pr" | jq -r '.number // ""')
 if [ -z "$PR" ]; then
-  echo "No open PR from $HEAD_BRANCH: nothing to file."
+  echo "No open PR by $DEPENDABOT from $HEAD_BRANCH: nothing to file."
   exit 0
 fi
 if [ "$(printf '%s' "$pr" | jq -r '.headRefOid')" != "$HEAD_SHA" ]; then
