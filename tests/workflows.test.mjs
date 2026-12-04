@@ -1544,7 +1544,9 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     // The gate's dismissal of its own stale approval: recorded, or refused when FAKE_DISMISS_FAIL is set.
     '    if [ "$method" = PUT ]; then [ -n "$FAKE_DISMISS_FAIL" ] && { echo "gh: HTTP 422" >&2; exit 1; }; echo "$url" >> "$FAKE_DIR/dismissed"; exit 0; fi',
     // 31 · step 10's branch delete: recorded, or refused when the test marks it `.delfail`.
-    '    if [ "$method" = DELETE ]; then [ -f "$f.delfail" ] && { echo "gh: Reference does not exist (HTTP 422)" >&2; exit 1; }; echo "$url" >> "$FAKE_DIR/deleted"; exit 0; fi',
+    // `.delgone` plays the branch delete-branch-on-merge removed first: as real gh, the body goes to
+    // stdout with no newline, the summary to stderr.
+    '    if [ "$method" = DELETE ]; then [ -f "$f.delfail" ] && { printf "%s" \'{"message":"Server Error","status":"502"}\'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }; [ -f "$f.delgone" ] && { printf "%s" \'{"message":"Reference does not exist","status":"422"}\'; echo "gh: Reference does not exist (HTTP 422)" >&2; exit 1; }; echo "$url" >> "$FAKE_DIR/deleted"; exit 0; fi',
     '    [ -f "$f.fail" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }',
     '    [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }',
     `    [ -n "$paged" ] || { jq 'if type == "array" then .[0:100] else . end' "$f" > "$f.page"; f="$f.page"; }`,
@@ -1578,7 +1580,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   ].join("\n");
   const gate = ({ over = {}, fail = [], conclusion = "success", checks = "0", sensitive = "",
     checksJson = [{ name: "review", bucket: "pass" }], checksFail = "", checksJsonRc = "0",
-    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, repoPrivate = "", approveFail = false, mergeFail = false, dismissFail = false, gateBot = "" } = {}) => {
+    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, delGone = false, repoPrivate = "", approveFail = false, mergeFail = false, dismissFail = false, gateBot = "" } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gate-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -1592,6 +1594,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
       }
       for (const url of fail) writeFileSync(join(dir, "api", key(url) + ".fail"), "");
       if (delFail) writeFileSync(join(dir, "api", key(`repos/o/r/git/refs/heads/${headBranch}`) + ".delfail"), "");
+      if (delGone) writeFileSync(join(dir, "api", key(`repos/o/r/git/refs/heads/${headBranch}`) + ".delgone"), "");
       const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail"], {
         input: script, encoding: "utf8", cwd: dir,
         env: {
@@ -1719,6 +1722,15 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     const g = gate(o);
     assert.ok(g.status === 0 && g.merged && !g.labels && !g.comment && g.deleted.length === 0, `${re}:\n${g.log}`);
     assert.match(g.log, re);
+    assert.match(g.log, /^::warning::/m, `the warning must start its line to be an annotation:\n${g.log}`);
+  }
+  // An App-token merge fires delete-branch-on-merge, so the branch can be gone before the read
+  // (a 404) or between the read and the delete (a 422): that is done, not a warning.
+  for (const o of [{ over: { "repos/o/r/branches/spec/30-x": undefined } }, { delGone: true }]) {
+    const g = gate(o);
+    assert.ok(g.status === 0 && g.merged && !g.labels && !g.comment && g.deleted.length === 0, `${JSON.stringify(o)}:\n${g.log}`);
+    assert.doesNotMatch(g.log, /::warning::/, `an already-deleted branch is no warning:\n${g.log}`);
+    assert.match(g.log, /Branch spec\/30-x is already deleted\./, g.log);
   }
   assert.deepEqual(gate({ checks: "1", checksJson: [{ name: "lint", bucket: "fail" }] }).deleted, [], "a stop deletes nothing");
 
