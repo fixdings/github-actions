@@ -75,6 +75,10 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
+          # Leave no GITHUB_TOKEN in git config; see the same line in tag.yml. The action does
+          # not clear checkout@v7's `includeIf.gitdir:` credential file, so a git push from here
+          # would run as github-actions[bot] and wait for approval.
+          persist-credentials: false
 
       # Again, as above: the PR checkout emptied the workspace, the first copy with it.
       - name: Check out this workflow's actions again

@@ -63,6 +63,20 @@ test("the Claude tag workflow runs only for a comment that says @claude", () => 
   assert.doesNotMatch(src, /label_trigger:/, "label_trigger outlived the label triggers");
 });
 
+test("no checkout before Claude leaves a GITHUB_TOKEN for Claude's push", () => {
+  // A persisted checkout token outranks the App token on origin, so the push runs as
+  // github-actions[bot] and its PR runs wait for approval.
+  for (const f of [TAG_WORKFLOW, ".github/workflows/review-fix.yml"]) {
+    const src = readWorkflow(f);
+    const claude = src.indexOf("uses: anthropics/claude-code-action@");
+    const checkouts = [...src.slice(0, claude).matchAll(/uses: actions\/checkout@[^\n]*\n(?: {8}.*\n)*/g)];
+    assert.ok(checkouts.length > 0, `${f}: no checkout found before Claude`);
+    for (const [c] of checkouts) {
+      assert.match(c, /^ {10}persist-credentials: false$/m, `${f}: a checkout before Claude must not persist its token`);
+    }
+  }
+});
+
 // A called workflow takes no trigger but `workflow_call`, and a workflow-level `concurrency`
 // here is evaluated in the CALLER's context, so it would share the caller's group and wait on
 // the caller's own run. The caller owns both.
