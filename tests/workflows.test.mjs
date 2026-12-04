@@ -75,6 +75,29 @@ test("every Claude workflow keeps --allowedTools as the ceiling, out of auto mod
   }
 });
 
+test("no Claude workflow grants a file tool by its bare name; the writers edit through acceptEdits", () => {
+  // A bare `Edit`/`Write` allow rule pre-approves paths OUTSIDE the working directories too
+  // (code.claude.com/docs/en/permissions), and the action leaves them off its own list for that
+  // reason. acceptEdits approves edits inside the checkout without a rule; agent mode (the
+  // fixer) sets no mode of its own, so a writer that drops the rules must set it.
+  for (const f of [TAG_WORKFLOW, ".github/workflows/review.yml", ".github/workflows/review-fix.yml"]) {
+    for (const bare of ["Edit", "Write", "MultiEdit", "NotebookEdit"]) {
+      assert.ok(!allowedTools(readWorkflow(f)).includes(bare), `${f}: bare ${bare} reaches outside the checkout`);
+    }
+  }
+  for (const f of [TAG_WORKFLOW, ".github/workflows/review-fix.yml"]) {
+    assert.match(readWorkflow(f), /^ {12}--permission-mode acceptEdits$/m, `${f}: edits the checkout, so it needs acceptEdits`);
+  }
+});
+
+test("the tag job's own token can read the repo, not push to it", () => {
+  // Claude commits with the App token; the checkout credential left in git config holds
+  // github.token, which is what PR #16's run pushed with.
+  const job = readWorkflow(TAG_WORKFLOW).match(/^ {4}permissions:\n((?: {6}.+\n)+)/m);
+  assert.ok(job, "no job permissions in the tag workflow");
+  assert.match(job[1], /^ {6}contents: read$/m, "the tag job's github.token must not write contents");
+});
+
 test("the tag checkout keeps its credentials; the fixer's does not", () => {
   const checkoutBeforeClaude = (f) => {
     const src = readWorkflow(f);
