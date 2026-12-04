@@ -44,7 +44,7 @@ test("the manifest lists exactly the caller files, each once, with a known group
   assert.deepEqual(callerFiles.sort(), manifest.callers.map((c) => c.source).sort(),
     "every workflow file in callers/ must be in callers/manifest.json, and nothing else");
   for (const p of callerFiles) assert.ok(usesOf(repoFile(p))?.startsWith(REMOTE), `${p}: does not call a released workflow of this repo`);
-  for (const c of manifest.callers) assert.ok(["claude", "auto-merge"].includes(c.group), `${c.source}: group ${c.group}`);
+  for (const c of manifest.callers) assert.ok(["claude", "auto-merge", "dependabot"].includes(c.group), `${c.source}: group ${c.group}`);
 });
 
 test("every caller calls a reusable workflow of this repo, all at one floating major", () => {
@@ -185,6 +185,23 @@ test("the gate and the fixer callers run on workflow_run of the review, by its n
     assert.ok(title, `${f}: no top-level run-name, so its run cannot be matched to a PR head`);
     assert.match(title[1], /\$\{\{ github\.event\.workflow_run\.head_sha \}\}/, `${f}: the run-name must carry the reviewed head sha`);
   }
+});
+
+// A Dependabot PR's own run has a read-only token, so the failure is filed from the default
+// branch's `workflow_run` that follows it: every workflow by name, Dependabot branches only. A run
+// the called job's `if` rejects must not take the branch's one pending slot.
+test("the Dependabot failures caller runs on workflow_run of any workflow on a Dependabot branch", () => {
+  const src = caller("dependabot-ci-failures.yml");
+  assert.deepEqual(triggers(src), ["workflow_run"]);
+  assert.match(src, /^ {4}workflows: \["\*"\]$/m, "every workflow, so the caller installs unchanged");
+  assert.match(src, /^ {4}branches: \["dependabot\/\*\*"\]$/m, "only a Dependabot branch's runs start it");
+  const group = collapsed(concurrencyBlock(src));
+  assert.match(group, /github\.event\.workflow_run\.actor\.login != 'dependabot\[bot\]'/, "someone else's run stays out of the group");
+  assert.match(group, /github\.event\.workflow_run\.conclusion != 'failure' && github\.event\.workflow_run\.conclusion != 'timed_out'/,
+    "a green run stays out of the group");
+  assert.match(group, /format\('dependabot-ci-failures-noop-\{0\}', github\.run_id\)/, "one group per rejected run");
+  assert.match(group, /format\('dependabot-ci-failures-\{0\}', github\.event\.workflow_run\.head_branch\)/, "one group per branch");
+  assert.match(group, /cancel-in-progress: false/, "it writes: never kill it mid-write");
 });
 
 // The gate and the fixer pin the review by this path in their job `if`, so it is an interface.

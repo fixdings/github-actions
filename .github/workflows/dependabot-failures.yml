@@ -1,0 +1,46 @@
+name: Dependabot CI Failures
+
+# Files a failed or timed-out run on an open Dependabot PR as ONE issue, `Dependabot PR #<n>
+# failed CI`, listing the run's failed jobs, and adds `Closes #<issue>` to the PR's body so the
+# merge closes it. A later failure on the same PR comments on the open issue instead, and puts
+# the line back if Dependabot rewrote the body. A re-run of this workflow for the same run
+# attempt adds nothing.
+#
+# Called from a repo's `.github/workflows/dependabot-ci-failures.yml` on `workflow_run`
+# `completed` of any workflow on a `dependabot/**` branch: the run of a Dependabot PR gets a
+# read-only token, so the issue is filed from the default branch's run that follows it. That
+# caller owns the trigger, `concurrency` and the job `permissions`. The job reads the run and the
+# PR through the API only and checks out no PR code. The Claude callers (`claude*.yml`) are
+# skipped: their failure on a Dependabot PR is a review verdict or a missing secret, not CI.
+on:
+  workflow_call:
+
+jobs:
+  file:
+    if: >-
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
+      !startsWith(github.event.workflow_run.path, '.github/workflows/claude')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # `actions: read`: the run's jobs. `issues: write`: the issue. `pull-requests: write`: the
+    # `Closes` line in the PR's body.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # This repo's actions/ at the commit of THIS workflow file, as every reusable workflow here.
+      - name: Check out this workflow's actions
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .fixdings-actions
+          sparse-checkout: actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: File the failure
+        uses: ./.fixdings-actions/actions/dependabot-failure

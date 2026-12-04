@@ -71,8 +71,8 @@ const REUSABLE_DIR = ".github/workflows/";
 const REUSABLE = readdirSync(join(REPO_DIR, REUSABLE_DIR))
   .filter((n) => /\.ya?ml$/.test(n) && /^ {2}workflow_call:$/m.test(readWorkflow(REUSABLE_DIR + n)));
 test("every reusable workflow is workflow_call only, with no concurrency of its own", () => {
-  assert.deepEqual(REUSABLE.sort(), ["auto-merge.yml", "followups.yml", "review-fix.yml", "review.yml", "tag.yml"],
-    `expected the five reusable workflows, found ${REUSABLE}`);
+  assert.deepEqual(REUSABLE.sort(), ["auto-merge.yml", "dependabot-failures.yml", "followups.yml", "review-fix.yml", "review.yml", "tag.yml"],
+    `expected the six reusable workflows, found ${REUSABLE}`);
   for (const f of REUSABLE) {
     const src = readWorkflow(REUSABLE_DIR + f);
     const on = src.match(/^on:\n(?: .*\n|\n)*/m);
@@ -2013,6 +2013,100 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   const refused = run({ issueFail: true });
   assert.notEqual(refused.status, 0, refused.log);
   assert.doesNotMatch(refused.calls, /pr comment/);
+});
+
+// dependabot-failures.yml: a failed run on an open Dependabot PR becomes one issue, which the
+// PR's body closes.
+test("the Dependabot failures workflow files one issue per PR and links it from the PR's body", () => {
+  const wf = readWorkflow(".github/workflows/dependabot-failures.yml");
+  const gate = collapsed(wf.match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)?.[1] ?? "");
+  assert.match(gate, /github\.event\.workflow_run\.actor\.login == 'dependabot\[bot\]'/, "Dependabot's runs only");
+  assert.match(gate, /conclusion == 'failure' \|\| github\.event\.workflow_run\.conclusion == 'timed_out'/, "a failed run only");
+  assert.match(gate, /!startsWith\(github\.event\.workflow_run\.path, '\.github\/workflows\/claude'\)/, "a Claude caller's run is no CI failure");
+  assert.doesNotMatch(wf, /ref: \$\{\{ github\.event\.workflow_run/, "the job checks out no PR code");
+
+  const JOBS = "repos/o/r/actions/runs/55/attempts/2/jobs?per_page=100";
+  const MARKER = "<!-- dependabot-failure run=55 attempt=2 -->";
+  const fakeGh = [
+    "#!/bin/sh",
+    'echo "$*" >> "$FAKE_DIR/calls"',
+    // Every --body-file lands in $FAKE_DIR/<subcommand>.
+    'save() { k=$1; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/$k"; shift; done; }',
+    'case "$1 $2" in',
+    '  "api "*) printf "%s" "$FAKE_JOBS" | jq -r "$(printf "%s" "$*" | sed -n "s/.*--jq //p")" ;;',
+    '  "pr list") printf "%s" "$FAKE_PR" | jq -c "$(printf "%s" "$*" | sed -n "s/.*--jq //p")" ;;',
+    '  "pr edit") save edit "$@" ;;',
+    '  "issue list") printf "%s" "$FAKE_ISSUES" ;;',
+    '  "issue view") printf "%s\\n" "$FAKE_SEEN" ;;',
+    '  "issue comment") save comment "$@" ;;',
+    '  "issue create") save create "$@"; echo "https://github.com/o/r/issues/900" ;;',
+    "esac",
+  ].join("\n");
+  const PR = { number: 7, headRefOid: "abc", body: "Bumps x from 1 to 2.", isCrossRepository: false };
+  const JOB_LIST = { jobs: [
+    { name: "test", html_url: "https://github.com/o/r/actions/runs/55/job/1", conclusion: "failure" },
+    { name: "lint", html_url: "https://github.com/o/r/actions/runs/55/job/2", conclusion: "success" },
+  ] };
+  const run = ({ prs = [PR], issues = [], seen = "", jobs = JOB_LIST } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "dependabot-"));
+    try {
+      writeFileSync(join(dir, "gh"), fakeGh);
+      chmodSync(join(dir, "gh"), 0o755);
+      const r = spawnSync("bash", ["--noprofile", "--norc"], {
+        input: actionScript("dependabot-failure"), encoding: "utf8", cwd: dir,
+        env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, TMPDIR: dir, GITHUB_ACTION_PATH: actionPath("dependabot-failure"),
+          GH_TOKEN: "x", GH_REPO: "o/r", HEAD_BRANCH: "dependabot/npm_and_yarn/x-2", HEAD_SHA: "abc",
+          RUN_ID: "55", RUN_ATTEMPT: "2", RUN_URL: "https://github.com/o/r/actions/runs/55", WORKFLOW_NAME: "CI",
+          FAKE_PR: JSON.stringify(prs), FAKE_ISSUES: JSON.stringify(issues), FAKE_SEEN: seen, FAKE_JOBS: JSON.stringify(jobs) },
+      });
+      const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
+      return { status: r.status, log: r.stdout + r.stderr, calls: read("calls"),
+        create: read("create"), comment: read("comment"), edit: read("edit") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // First failure: the issue, with the failed jobs only, and the PR's body closes it.
+  const filed = run();
+  assert.equal(filed.status, 0, filed.log);
+  assert.match(filed.calls, /^pr list --head dependabot\/npm_and_yarn\/x-2 --state open /m, "the branch's open PR");
+  assert.match(filed.calls, /issue create --title Dependabot PR #7 failed CI --body-file/, filed.calls);
+  assert.ok(filed.calls.includes(`api ${JOBS} --paginate`), "the failed attempt's jobs");
+  assert.equal(filed.create, `${MARKER}\n\n**CI** failed on #7 at abc: https://github.com/o/r/actions/runs/55\n\n- [test](https://github.com/o/r/actions/runs/55/job/1): failure\n`);
+  assert.equal(filed.edit, "Bumps x from 1 to 2.\n\nCloses #900\n", "the merge closes the issue");
+
+  // A run with no job listed still files, with the run link alone.
+  const noJobs = run({ jobs: { jobs: [] } });
+  assert.equal(noJobs.create, `${MARKER}\n\n**CI** failed on #7 at abc: https://github.com/o/r/actions/runs/55\n`, noJobs.log);
+
+  // A later failure comments on the open issue; a body that closes it already is left alone.
+  const linked = { ...PR, body: "Bumps x.\n\ncloses #12\r\nCloses #12" };
+  const later = run({ prs: [linked], issues: [{ number: 70, title: "Dependabot PR #70 failed CI" }, { number: 12, title: "Dependabot PR #7 failed CI" }] });
+  assert.equal(later.status, 0, later.log);
+  assert.doesNotMatch(later.calls, /issue create/, "#7's issue, not #70's, found by exact title");
+  assert.match(later.calls, /^issue comment 12 --body-file/m);
+  assert.ok(later.comment.startsWith(MARKER), later.comment);
+  assert.doesNotMatch(later.calls, /pr edit/, "the body links the issue already");
+  // `#120` is not `#12`: the line goes back in.
+  const relinked = run({ prs: [{ ...PR, body: "Closes #120" }], issues: [{ number: 12, title: "Dependabot PR #7 failed CI" }] });
+  assert.equal(relinked.edit, "Closes #120\n\nCloses #12\n", relinked.log);
+
+  // A re-run of the same attempt adds nothing to the issue.
+  const again = run({ prs: [linked], issues: [{ number: 12, title: "Dependabot PR #7 failed CI" }], seen: `old\n${MARKER}` });
+  assert.equal(again.status, 0, again.log);
+  assert.doesNotMatch(again.calls, /issue (create|comment)|pr edit/, again.calls);
+
+  // A fork's PR from a branch of the same name, at the same commit, is not Dependabot's.
+  const forked = run({ prs: [{ ...PR, number: 8, isCrossRepository: true }, PR] });
+  assert.match(forked.calls, /issue create --title Dependabot PR #7 failed CI/, forked.log);
+
+  // No open PR, a fork's PR only, or a PR that moved on: nothing.
+  for (const prs of [[], [{ ...PR, isCrossRepository: true }], [{ ...PR, headRefOid: "def" }]]) {
+    const none = run({ prs });
+    assert.equal(none.status, 0, none.log);
+    assert.doesNotMatch(none.calls, /issue|pr edit/, none.calls);
+  }
 });
 
 // The review fixer: agent mode on `workflow_run`, so it is not in WORKFLOWS (track_progress is
