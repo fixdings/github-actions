@@ -36,10 +36,12 @@ f=$(mktemp)
   [ -n "$jobs" ] && printf '\n%s\n' "$jobs"
 } > "$f"
 
-# 3. The open issue, by exact title: the search matches words, so `#7` also finds `#70`. A
-#    closed one is left closed; a failure after it files a new one.
-found=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title)
-issue=$(printf '%s' "$found" | jq -r --arg t "$TITLE" '[.[] | select(.title == $t)] | first // {} | .number // ""')
+# 3. The open issue, by exact title, from the REST list of open issues: never the search, whose
+#    index lags a new issue, so the next failure of the same push (queued behind this run in
+#    the caller's group) would miss it and file a second. The list holds PRs too. A closed
+#    issue is left closed; a failure after it files a new one.
+issue=$(gh api "repos/$GH_REPO/issues?state=open&per_page=100" --paginate \
+  --jq ".[] | select(.pull_request == null and .title == $(jq -rn --arg t "$TITLE" '$t | @json')) | .number" | sed -n 1p)
 if [ -n "$issue" ]; then
   if gh issue view "$issue" --json body,comments --jq '.body, .comments[].body' | grep -qF "$MARKER"; then
     echo "Run $RUN_ID attempt $RUN_ATTEMPT is on #$issue already."
