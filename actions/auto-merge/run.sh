@@ -425,17 +425,28 @@ done
 #     merge — it does not fire for a merge made with GITHUB_TOKEN, as linked issues stay open
 #     (step 9). Never the default or a protected branch, nor one an open PR targets (a
 #     group branch while a member PR is open on it). The PR is merged, so every failure is
-#     a warning, never a stop.
+#     a warning, never a stop. A merge made with the gate's App token DOES fire
+#     delete-branch-on-merge, so the branch may already be gone: a 404 on the read or a
+#     "Reference does not exist" on the delete is that, not a failure.
 skip=""
+gone=""
+ref_err=$(mktemp)
 if [ "$HEAD_BRANCH" = "$DEFAULT_BRANCH" ]; then skip="it is the default branch"
-elif ! protected=$(gh api "repos/$GH_REPO/branches/$HEAD_BRANCH" --jq .protected); then
-  echo "::warning::Could not read whether $HEAD_BRANCH may be deleted; delete it by hand."
+elif ! protected=$(gh api "repos/$GH_REPO/branches/$HEAD_BRANCH" --jq .protected 2>"$ref_err"); then
+  if grep -qF '(HTTP 404)' "$ref_err"; then gone=1
+  else cat "$ref_err" >&2; echo "::warning::Could not read whether $HEAD_BRANCH may be deleted; delete it by hand."
+  fi
 elif [ "$protected" = "true" ]; then skip="it is protected"
 elif ! based=$(gh pr list --base "$HEAD_BRANCH" --state open --json number --jq length); then
   echo "::warning::Could not read whether $HEAD_BRANCH may be deleted; delete it by hand."
 elif [ "$based" != "0" ]; then skip="$based open PR(s) target it"
-elif ! gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$HEAD_BRANCH"; then
-  echo "::warning::Could not delete branch $HEAD_BRANCH; delete it by hand."
+# stdout to /dev/null: on an error gh prints the response body there with no newline, which
+# would run into the warning below and keep GitHub from reading it as an annotation.
+elif ! gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$HEAD_BRANCH" >/dev/null 2>"$ref_err"; then
+  if grep -qF 'Reference does not exist' "$ref_err"; then gone=1
+  else cat "$ref_err" >&2; echo "::warning::Could not delete branch $HEAD_BRANCH; delete it by hand."
+  fi
 fi
 [ -z "$skip" ] || echo "::notice::Kept branch $HEAD_BRANCH: $skip."
+[ -z "$gone" ] || echo "Branch $HEAD_BRANCH is already deleted."
 # The review's open findings are filed by followups.yml, on the merge's `closed` event.
