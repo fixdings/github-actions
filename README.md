@@ -9,13 +9,14 @@ Reusable GitHub Actions workflows for the Claude Code integration, and the calle
 | `review-fix.yml` | `claude-review-fix.yml` | `workflow_run` of the review | Fixes a blocking round on a PR Claude opened. |
 | `followups.yml` | `claude-review-followups.yml` | `pull_request` `closed` | Once a PR merges, files every finding its last review left open, `[blocking]` and `[non-blocking]`, as one issue `Review follow-ups from #<n>`, on the PR's milestone when it has one, and links it on the PR. A merge made with `GITHUB_TOKEN` starts no workflow, so it files nothing. |
 | `auto-merge.yml` | `claude-auto-merge.yml` | `workflow_run` of the review | Merges a PR whose review is CLEAN, or labels it `needs-human`. Opt-in. |
+| `dependabot-failures.yml` | `dependabot-ci-failures.yml` | `workflow_run` of any workflow on `dependabot/**` | Files a failed or timed-out run on an open Dependabot PR as one issue `Dependabot PR #<n> failed CI`, listing the failed jobs, and adds `Closes #<issue>` to the PR's body so the merge closes it. A later failure comments on the open issue and puts the line back if Dependabot rewrote the body. The `claude*.yml` callers' runs are skipped. A PR closed unmerged, or merged while its body lacks the line, leaves the issue open. |
 
 ## Layout
 
 ```
-.github/workflows/   the five reusable workflows above, ci.yml, release.yml and release-check.yml, plus installed copies of the callers, pinned to the released major
+.github/workflows/   the six reusable workflows above, ci.yml, release.yml and release-check.yml, plus installed copies of the callers, pinned to the released major
 actions/<name>/      a composite action per scripted step: action.yml and the run.sh it runs
-callers/             manifest.json, and every caller a repo installs: claude.yml, claude-code-review.yml, claude-review-fix.yml, claude-review-followups.yml and claude-auto-merge.yml
+callers/             manifest.json, and every caller a repo installs: claude.yml, claude-code-review.yml, claude-review-fix.yml, claude-review-followups.yml, claude-auto-merge.yml and dependabot-ci-failures.yml
 scripts/             this repo's own tooling: release-version.sh, breaking-changes.mjs and the workflow-interface.mjs it shares with the tests
 tests/               node tests/all.mjs — no dependencies
 ```
@@ -24,12 +25,12 @@ GitHub loads workflows only from the top level of `.github/workflows/`, so the f
 
 ## Installing the callers
 
-An installer reads `callers/manifest.json` and copies each file it names, unchanged, into the target repo's `.github/workflows/`. There is one copy of each caller, all five in `callers/`, so none of them runs in this repo.
+An installer reads `callers/manifest.json` and copies each file it names, unchanged, into the target repo's `.github/workflows/`. There is one copy of each caller, all six in `callers/`, so none of them runs in this repo.
 
 | Field | Meaning |
 |---|---|
 | `callers[].source` | The file's path in this repo. It is installed as `.github/workflows/<its file name>`. |
-| `callers[].group` | `claude`: the four installed together. `auto-merge`: the opt-in gate. |
+| `callers[].group` | `claude`: the four installed together. `auto-merge`: the opt-in gate. `dependabot`: the Dependabot failure filer, needing no secret. |
 | `callers[].vars` | Repo variables the caller reads; all optional. |
 | `callers[].secrets` | Repo or org secrets the caller passes on. `CLAUDE_CODE_OAUTH_TOKEN` is required; `FIXDINGS_APP_PRIVATE_KEY` is optional. |
 | `secrets` | Every secret any caller passes on: the union of `callers[].secrets`. |

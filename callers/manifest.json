@@ -36,6 +36,13 @@
       "summary": "Merges a PR whose review is CLEAN, or labels it needs-human. Opt-in: needs squash merging, and either 0 required approvals, a GitHub App the gate acts as (FIXDINGS_APP_CLIENT_ID + FIXDINGS_APP_PRIVATE_KEY, optional), or the Actions setting that lets GitHub Actions approve pull requests (the gate approves before it merges).",
       "vars": ["REVIEW_SENSITIVE_PATHS", "FIXDINGS_APP_CLIENT_ID"],
       "secrets": ["FIXDINGS_APP_PRIVATE_KEY"]
+    },
+    {
+      "source": "callers/dependabot-ci-failures.yml",
+      "group": "dependabot",
+      "summary": "Files a failed run on an open Dependabot PR as one issue, and adds Closes #<issue> to the PR's body so its merge closes it.",
+      "vars": [],
+      "secrets": []
     }
   ]
 }
