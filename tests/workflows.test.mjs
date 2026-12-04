@@ -63,18 +63,33 @@ test("the Claude tag workflow runs only for a comment that says @claude", () => 
   assert.doesNotMatch(src, /label_trigger:/, "label_trigger outlived the label triggers");
 });
 
-test("no checkout before Claude leaves a GITHUB_TOKEN for Claude's push", () => {
-  // A persisted checkout token outranks the App token on origin, so the push runs as
-  // github-actions[bot] and its PR runs wait for approval.
-  for (const f of [TAG_WORKFLOW, ".github/workflows/review-fix.yml"]) {
+test("every Claude workflow keeps --allowedTools as the ceiling, out of auto mode", () => {
+  // The action defaults to `--permission-mode auto` unless allowed_bots is set
+  // (src/modes/permission-mode.ts), and auto lets a classifier run what no rule covers: a tag
+  // run pushed with git that way. allowed_bots, or an explicit acceptEdits, keeps it out.
+  for (const f of [TAG_WORKFLOW, ".github/workflows/review.yml", ".github/workflows/review-fix.yml"]) {
     const src = readWorkflow(f);
-    const claude = src.indexOf("uses: anthropics/claude-code-action@");
-    const checkouts = [...src.slice(0, claude).matchAll(/uses: actions\/checkout@[^\n]*\n(?: {8}.*\n)*/g)];
-    assert.ok(checkouts.length > 0, `${f}: no checkout found before Claude`);
-    for (const [c] of checkouts) {
-      assert.match(c, /^ {10}persist-credentials: false$/m, `${f}: a checkout before Claude must not persist its token`);
-    }
+    assert.ok(/^ {10}allowed_bots: "[^"]+"$/m.test(src) || /^ {12}--permission-mode acceptEdits$/m.test(src),
+      `${f}: set --permission-mode acceptEdits in claude_args, or the action runs Claude in auto mode`);
+    assert.doesNotMatch(src, /^ {12}--permission-mode (?!acceptEdits$)/m, `${f}: only acceptEdits keeps --allowedTools the ceiling`);
   }
+});
+
+test("the tag checkout keeps its credentials; the fixer's does not", () => {
+  const checkoutBeforeClaude = (f) => {
+    const src = readWorkflow(f);
+    return [...src.slice(0, src.indexOf("uses: anthropics/claude-code-action@"))
+      .matchAll(/uses: actions\/checkout@[^\n]*\n(?: {8}.*\n)*/g)].map(([c]) => c);
+  };
+  // Tag mode's setupBranch runs `git fetch origin` before it puts the App token on origin, so
+  // without the checkout's token every run on a private repo fails there.
+  for (const c of checkoutBeforeClaude(TAG_WORKFLOW)) {
+    assert.doesNotMatch(c, /^ {10}persist-credentials: false$/m,`${TAG_WORKFLOW}: setupBranch fetches with the checkout's token`);
+  }
+  // Agent mode fetches nothing first, so the fixer leaves no GITHUB_TOKEN for a push to use.
+  const fix = checkoutBeforeClaude(".github/workflows/review-fix.yml");
+  assert.ok(fix.length > 0, "review-fix.yml: no checkout found before Claude");
+  for (const c of fix) assert.match(c, /^ {10}persist-credentials: false$/m, "review-fix.yml: a checkout before Claude must not persist its token");
 });
 
 // A called workflow takes no trigger but `workflow_call`, and a workflow-level `concurrency`
