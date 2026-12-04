@@ -90,12 +90,15 @@ test("no Claude workflow grants a file tool by its bare name; the writers edit t
   }
 });
 
-test("the tag job's own token can read the repo, not push to it", () => {
-  // Claude commits with the App token; the checkout credential left in git config holds
-  // github.token, which is what PR #16's run pushed with.
+test("the tag job's own token is read-only", () => {
+  // Claude commits, comments and opens PRs with the App token; the checkout credential left in
+  // git config holds github.token, which is what PR #16's run pushed with.
   const job = readWorkflow(TAG_WORKFLOW).match(/^ {4}permissions:\n((?: {6}.+\n)+)/m);
   assert.ok(job, "no job permissions in the tag workflow");
-  assert.match(job[1], /^ {6}contents: read$/m, "the tag job's github.token must not write contents");
+  for (const scope of ["contents", "pull-requests", "issues"]) {
+    assert.match(job[1], new RegExp(`^ {6}${scope}: read$`, "m"), `the tag job's github.token must not write ${scope}`);
+  }
+  assert.doesNotMatch(job[1], /^ {6}(?!id-token:)[\w-]+: write$/m, "only id-token (the OIDC exchange) may be write");
 });
 
 test("the tag checkout keeps its credentials; the fixer's does not", () => {

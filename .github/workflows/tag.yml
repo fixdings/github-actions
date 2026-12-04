@@ -19,13 +19,15 @@ jobs:
       github.actor != 'claude[bot]'
       && contains(github.event.comment.body, '@claude')
     runs-on: ubuntu-latest
-    # github.token only. Claude commits with the App token (src/entrypoints/run.ts sets it as
-    # GITHUB_TOKEN/GH_TOKEN; the file_ops server takes it), so `contents: read` costs no commit.
-    # It leaves the checkout credential below unable to push, the route PR #16's run took.
+    # github.token only, and read-only. Claude commits, comments and opens PRs with the App token
+    # (src/entrypoints/run.ts sets it as GITHUB_TOKEN/GH_TOKEN; the file_ops server takes it);
+    # the action reads github.token only for the github_ci server (`actions: read`) and the Bun
+    # download. So the checkout credential below, which holds github.token, can push nothing
+    # (the route PR #16's run took) and write no comment, label or PR.
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
+      pull-requests: read
+      issues: read
       id-token: write
       actions: read
     steps:
