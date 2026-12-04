@@ -31,6 +31,12 @@ jobs:
         with:
           # 0: the git tools below see nothing on a shallow clone.
           fetch-depth: 0
+          # Leave no GITHUB_TOKEN in git config. checkout@v7 puts it in an `includeIf.gitdir:`
+          # file, which the action's credential swap (src/github/operations/git-config.ts) does
+          # not clear: it handles only `include.path`. A push then went out as
+          # github-actions[bot], and GitHub held that push's PR runs for approval.
+          # The action sets the App token on origin itself.
+          persist-credentials: false
 
       - name: Run Claude Code
         id: claude
