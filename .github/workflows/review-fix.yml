@@ -145,9 +145,13 @@ jobs:
             Never end the turn waiting for anything: this is a one-shot CI run.
           # Agent mode adds no tools of its own, so the file_ops commit tool is named here. The rest
           # is claude.yml's set minus everything that opens or reaches beyond THIS PR.
+          # acceptEdits, as in tag.yml: with allowed_bots set, agent mode passes no permission
+          # mode at all (src/modes/agent/index.ts), and `default` would refuse every edit now
+          # that the list holds no bare Edit/Write, which reach outside the checkout.
           claude_args: |
             --max-turns 90
-            --allowedTools "mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(npm test*),Bash(npm run test*),Bash(yarn test*),Bash(yarn run test*),Bash(cat:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(ls:*),Read,Grep,Glob,Edit,Write"
+            --permission-mode acceptEdits
+            --allowedTools "mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(npm test*),Bash(npm run test*),Bash(yarn test*),Bash(yarn run test*),Bash(cat:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(ls:*),Read,Grep,Glob"
 
       # A fix can make the PR body untrue (#471's walk: a fix that reverted the change left "Adds …"
       # and `Closes #483` in place, and the next round flagged it). Claude writes the new body to a
