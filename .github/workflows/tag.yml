@@ -33,8 +33,12 @@ jobs:
           fetch-depth: 0
           # Credentials stay: tag mode's setupBranch (src/github/operations/branch.ts) runs
           # `git fetch origin` BEFORE it puts the App token on origin, so on a private repo
-          # `persist-credentials: false` fails every run. The token that leaves in git config
-          # is unreachable because `--permission-mode acceptEdits` below grants no `git push`.
+          # `persist-credentials: false` fails every run. The token left in git config is no
+          # longer casually reachable, since `--permission-mode acceptEdits` below grants no
+          # `git push`, but it is NOT unreachable: `Bash(cat:*)`/`Bash(grep:*)` read
+          # `.git/config` and its `includeIf.gitdir:` credentials file, and an `Edit` to
+          # package.json then `Bash(npm test*)` runs any command. A steered run (injected
+          # text in a diff) could still push with it, as it could before #40.
 
       - name: Run Claude Code
         id: claude
