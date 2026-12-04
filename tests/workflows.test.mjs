@@ -2020,7 +2020,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
 test("the Dependabot failures workflow files one issue per PR and links it from the PR's body", () => {
   const wf = readWorkflow(".github/workflows/dependabot-failures.yml");
   const gate = collapsed(wf.match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)?.[1] ?? "");
-  assert.match(gate, /github\.event\.workflow_run\.actor\.login == 'dependabot\[bot\]'/, "Dependabot's runs only");
+  assert.doesNotMatch(gate, /actor/, "whoever started the run: updating the PR from its base starts it as a person");
   assert.match(gate, /conclusion == 'failure' \|\| github\.event\.workflow_run\.conclusion == 'timed_out'/, "a failed run only");
   assert.match(gate, /!startsWith\(github\.event\.workflow_run\.path, '\.github\/workflows\/claude'\)/, "a Claude caller's run is no CI failure");
   assert.doesNotMatch(wf, /ref: \$\{\{ github\.event\.workflow_run/, "the job checks out no PR code");
@@ -2043,7 +2043,7 @@ test("the Dependabot failures workflow files one issue per PR and links it from 
     '  "issue create") save create "$@"; echo "https://github.com/o/r/issues/900" ;;',
     "esac",
   ].join("\n");
-  const PR = { number: 7, headRefOid: "abc", body: "Bumps x from 1 to 2.", isCrossRepository: false };
+  const PR = { number: 7, headRefOid: "abc", body: "Bumps x from 1 to 2.", isCrossRepository: false, author: { login: "app/dependabot", is_bot: true } };
   const JOB_LIST = { jobs: [
     { name: "test", html_url: "https://github.com/o/r/actions/runs/55/job/1", conclusion: "failure" },
     { name: "lint", html_url: "https://github.com/o/r/actions/runs/55/job/2", conclusion: "success" },
@@ -2105,8 +2105,14 @@ test("the Dependabot failures workflow files one issue per PR and links it from 
   const forked = run({ prs: [{ ...PR, number: 8, isCrossRepository: true }, PR] });
   assert.match(forked.calls, /issue create --title Dependabot PR #7 failed CI/, forked.log);
 
-  // No open PR, a fork's PR only, or a PR that moved on: nothing.
-  for (const prs of [[], [{ ...PR, isCrossRepository: true }], [{ ...PR, headRefOid: "def" }]]) {
+  // A PR someone else opened from a `dependabot/` branch is not Dependabot's: the next one is.
+  const other = { ...PR, number: 9, author: { login: "octocat", is_bot: false } };
+  const byAuthor = run({ prs: [other, PR] });
+  assert.match(byAuthor.calls, /^pr list .*--json [^ ]*author/m, "the author is read");
+  assert.match(byAuthor.calls, /issue create --title Dependabot PR #7 failed CI/, byAuthor.log);
+
+  // No open PR, a fork's PR only, a PR someone else opened, or a PR that moved on: nothing.
+  for (const prs of [[], [{ ...PR, isCrossRepository: true }], [other], [{ ...PR, headRefOid: "def" }]]) {
     const none = run({ prs });
     assert.equal(none.status, 0, none.log);
     assert.doesNotMatch(none.calls, /issue|pr edit/, none.calls);

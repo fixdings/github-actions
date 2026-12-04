@@ -196,7 +196,7 @@ test("the Dependabot failures caller runs on workflow_run of any workflow on a D
   assert.match(src, /^ {4}workflows: \["\*"\]$/m, "every workflow, so the caller installs unchanged");
   assert.match(src, /^ {4}branches: \["dependabot\/\*\*"\]$/m, "only a Dependabot branch's runs start it");
   const group = collapsed(concurrencyBlock(src));
-  assert.match(group, /github\.event\.workflow_run\.actor\.login != 'dependabot\[bot\]'/, "someone else's run stays out of the group");
+  assert.doesNotMatch(group, /actor/, "a person's run on the PR (an update from its base) files too, so it takes the branch's group");
   assert.match(group, /github\.event\.workflow_run\.conclusion != 'failure' && github\.event\.workflow_run\.conclusion != 'timed_out'/,
     "a green run stays out of the group");
   assert.match(group, /format\('dependabot-ci-failures-noop-\{0\}', github\.run_id\)/, "one group per rejected run");

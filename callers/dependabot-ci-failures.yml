@@ -3,7 +3,9 @@ name: Dependabot CI Failures
 # Caller only: the workflow itself is fixdings/github-actions' dependabot-failures.yml. It files a
 # failed run on an open Dependabot PR as one issue and links it from the PR's body. `*` matches
 # every workflow by name; the branch filter keeps every other branch's runs from starting this
-# one, and the called job's `if` admits a Dependabot run that failed or timed out.
+# one, and the called job's `if` admits a run that failed or timed out, whoever started it (a
+# person updating the PR from its base starts its runs). The job files only on a PR Dependabot
+# opened.
 on:
   workflow_run:
     workflows: ["*"]
@@ -11,12 +13,11 @@ on:
     branches: ["dependabot/**"]
 
 # One run per branch at a time, so two failures cannot both file the issue. A run the job `if`
-# rejects (a green run, someone else's push) gets a group of its own: a group holds one pending
+# rejects (a green run) gets a group of its own: a group holds one pending
 # run, and those would otherwise evict a queued failure.
 concurrency:
   group: >-
-    ${{ (github.event.workflow_run.actor.login != 'dependabot[bot]' ||
-    (github.event.workflow_run.conclusion != 'failure' && github.event.workflow_run.conclusion != 'timed_out'))
+    ${{ (github.event.workflow_run.conclusion != 'failure' && github.event.workflow_run.conclusion != 'timed_out')
     && format('dependabot-ci-failures-noop-{0}', github.run_id)
     || format('dependabot-ci-failures-{0}', github.event.workflow_run.head_branch) }}
   cancel-in-progress: false
