@@ -2033,10 +2033,11 @@ test("the Dependabot failures workflow files one issue per PR and links it from 
     // Every --body-file lands in $FAKE_DIR/<subcommand>.
     'save() { k=$1; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/$k"; shift; done; }',
     'case "$1 $2" in',
+    // The REST lists: the open issues (no search, whose index lags), or the attempt's jobs.
+    '  "api repos/o/r/issues?state=open&per_page=100") printf "%s" "$FAKE_ISSUES" | jq -r "$(printf "%s" "$*" | sed -n "s/.*--jq //p")" ;;',
     '  "api "*) printf "%s" "$FAKE_JOBS" | jq -r "$(printf "%s" "$*" | sed -n "s/.*--jq //p")" ;;',
     '  "pr list") printf "%s" "$FAKE_PR" | jq -c "$(printf "%s" "$*" | sed -n "s/.*--jq //p")" ;;',
     '  "pr edit") save edit "$@" ;;',
-    '  "issue list") printf "%s" "$FAKE_ISSUES" ;;',
     '  "issue view") printf "%s\\n" "$FAKE_SEEN" ;;',
     '  "issue comment") save comment "$@" ;;',
     '  "issue create") save create "$@"; echo "https://github.com/o/r/issues/900" ;;',
@@ -2082,9 +2083,12 @@ test("the Dependabot failures workflow files one issue per PR and links it from 
 
   // A later failure comments on the open issue; a body that closes it already is left alone.
   const linked = { ...PR, body: "Bumps x.\n\ncloses #12\r\nCloses #12" };
-  const later = run({ prs: [linked], issues: [{ number: 70, title: "Dependabot PR #70 failed CI" }, { number: 12, title: "Dependabot PR #7 failed CI" }] });
+  // The list holds PRs too: one titled like the issue is not it.
+  const later = run({ prs: [linked], issues: [{ number: 70, title: "Dependabot PR #70 failed CI" },
+    { number: 11, title: "Dependabot PR #7 failed CI", pull_request: { url: "x" } }, { number: 12, title: "Dependabot PR #7 failed CI" }] });
   assert.equal(later.status, 0, later.log);
   assert.doesNotMatch(later.calls, /issue create/, "#7's issue, not #70's, found by exact title");
+  assert.doesNotMatch(later.calls, /--search|issue list/, "the search index lags a new issue: the second failure of a push would file twice");
   assert.match(later.calls, /^issue comment 12 --body-file/m);
   assert.ok(later.comment.startsWith(MARKER), later.comment);
   assert.doesNotMatch(later.calls, /pr edit/, "the body links the issue already");
