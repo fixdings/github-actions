@@ -44,3 +44,32 @@ run_comment() {
     # completed review UNREVIEWED. Position alone, with no "does it look like a tracker" test.
     | sort_by(.id) | first // {}'
 }
+
+# finished_rounds REPO PR — prints how many of the PR's reviews reached a verdict; returns non-zero
+# when the read fails. The review counts its round as this + 1, so a round is a review that
+# finished, never a run: a run a push cancelled, one that crashed or stalled before its verdict
+# (its re-run is then the round, not a second one) and one that never started (a fork PR awaiting
+# approval, a startup failure) leave no verdict. The comments are this PR's own, so another PR on
+# a branch of the same name, earlier or a fork's at the same time, never adds to it.
+#
+# A finished review is a tracking comment (the bots above, the job link) with exactly ONE
+# `Round <n> of <b> · VERDICT: …` line outside code fences: the verify step refuses any other, and
+# claude.yml's comments carry a job link but never a status line. Every page, from the start.
+finished_rounds() {
+  local comments
+  comments=$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100") || return 1
+  # Per line: CR and trailing whitespace dropped, fences toggle, as the verify step's awk reads it.
+  printf '%s' "$comments" | jq -s --arg bot "$CLAUDE_BOT" '
+    def status_lines:
+      split("\n")
+      | reduce (.[] | sub("\r$"; "") | sub("\\s+$"; "")) as $l ({fence: false, n: 0};
+          if ($l | test("^\\s*```")) then .fence = (.fence | not)
+          elif (.fence | not) and ($l | test("^Round [0-9]+ of [0-9]+ · VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$")) then .n += 1
+          else . end)
+      | .n;
+    add // []
+    | map(select((.user.login // "") == $bot or (.user.login // "") == "github-actions[bot]"))
+    | map(select((.body // "") | test("actions/runs/[0-9]+")))
+    | map(select(((.body // "") | status_lines) == 1))
+    | length'
+}

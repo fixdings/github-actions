@@ -30,8 +30,9 @@ on:
 jobs:
   fix:
     # A BLOCKING round fails its review run on purpose, so a failed run is admitted: the round step
-    # acts only on a comment with one status line, which an unreviewed run (the gate labels it
-    # `review-failed`) does not hold. Cancelled and skipped runs were superseded by a push.
+    # fixes only from a comment with one status line. An unreviewed run holds none, so the round
+    # step labels it needs-human instead (where the gate runs, it also reports it `review-failed`).
+    # Cancelled and skipped runs were superseded by a push.
     # `pull_requests` lists only same-repo PRs, so a fork never reaches the checkout below.
     if: >-
       github.event.workflow_run.event == 'pull_request' &&

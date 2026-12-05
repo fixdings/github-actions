@@ -1158,7 +1158,7 @@ test("the review prompt ends on one verdict line in the gate's exact grammar (Re
   assert.deepEqual(runAwk(shellVar(mergeScript(), "VERDICT_AWK"), comment.join("\n")), ["VERDICT: CLEAN"]);
 });
 
-test("the round step runs before the review and counts this PR's uncancelled runs (Req 1.5)", () => {
+test("the round step runs before the review and counts this PR's finished reviews (Req 1.5)", () => {
   const src = readWorkflow(REVIEW_TEMPLATE);
   const step = stepWithId(src, "round");
   assert.ok(step, "no step with id: round");
@@ -1166,34 +1166,41 @@ test("the round step runs before the review and counts this PR's uncancelled run
   assert.match(step, /uses: \.\/\.fixdings-actions\/actions\/review-round\n/);
   const script = actionScript("review-round");
   assert.doesNotMatch(script, /\$\{\{/, "values reach the shell through env, never interpolated into run:");
-  assert.match(script, /gh run list/);
-  assert.match(script, /--limit \d+/, "gh run list defaults to 20 runs — a long PR would undercount");
-  assert.match(script, /--event pull_request/);
+  assert.match(script, /^\. "\$GITHUB_ACTION_PATH\/\.\.\/lib\/run-comment\.sh"$/m, "reads the comments through the shared lib");
+  assert.match(script, /\bfinished_rounds "\$REPO" "\$PR"/);
+  assert.match(readFileSync(join(actionPath("lib"), "run-comment.sh"), "utf8"), /finished_rounds\(\) \{\n[^}]*gh api --paginate /,
+    "unpaged, the comments endpoint returns the oldest 100 only");
   assert.match(step, /budget: \$\{\{ inputs\.round-budget \}\}/);
   assert.match(actionYml("review-round"), /BUDGET: \$\{\{ inputs\.budget \}\}/);
+  assert.match(actionYml("review-round"), /PR: \$\{\{ github\.event\.pull_request\.number \}\}/);
 
-  // Run it against a fake `gh` that answers with a fixture through real jq, as gh's --jq would.
+  // Run it against a fake `gh` that prints the comment pages as `gh api --paginate` does:
+  // one JSON array per page, back to back.
   const dir = mkdtempSync(join(tmpdir(), "round-"));
   try {
-    const runs = [
-      { status: "in_progress", conclusion: "", createdAt: "2026-10-16T18:00:00Z" }, // this run
-      { status: "completed", conclusion: "success", createdAt: "2026-10-16T17:00:00Z" },
-      { status: "completed", conclusion: "failure", createdAt: "2026-10-16T16:00:00Z" }, // a failed review is still a round
-      { status: "completed", conclusion: "cancelled", createdAt: "2026-10-16T15:00:00Z" }, // a push cancelled it: not a round
-      { status: "completed", conclusion: "skipped", createdAt: "2026-10-16T14:00:00Z" }, // the job never ran: not a round
-      { status: "completed", conclusion: "success", createdAt: "2026-10-16T02:47:00Z" }, // an earlier PR on a reused branch name: not a round (#602)
+    const job = (id) => `**Claude finished @x's task** —— [View job](https://github.com/o/r/actions/runs/${id})`;
+    const c = (login, ...lines) => ({ user: { login }, body: lines.join("\n") });
+    const page1 = [
+      c("claude[bot]", job(1), "", "Round 1 of 3 · VERDICT: BLOCKING 2", "", "VERDICT: BLOCKING 2"), // finished: a round
+      c("claude[bot]", job(2), "", "Round 2 of 3 · Reviewing…"), // crashed or cancelled before its verdict: not a round
+      c("someone", job(3), "", "Round 9 of 3 · VERDICT: CLEAN"), // a person quoting one: not the bot
+      c("claude[bot]", job(4), "", "```", "Round 2 of 3 · VERDICT: CLEAN", "```"), // fenced: not a status line
     ];
-    writeFileSync(join(dir, "runs.json"), JSON.stringify(runs));
+    const page2 = [
+      c("claude[bot]", job(5), "", "Round 2 of 3 · VERDICT: CLEAN  \r", "", "VERDICT: CLEAN"), // finished, CRLF + trailing space: a round
+      c("claude[bot]", job(6), "", "Round 3 of 3 · VERDICT: CLEAN", "Round 3 of 3 · VERDICT: CLEAN"), // two status lines, refused by verify: not a round
+      c("claude[bot]", "Round 3 of 3 · VERDICT: CLEAN"), // no job link: not a tracking comment
+      c("claude[bot]", job(7), "", "Tag reply, no status line"), // claude.yml's comment: not a round
+    ];
+    writeFileSync(join(dir, "pages"), JSON.stringify(page1) + JSON.stringify(page2));
     writeFileSync(join(dir, "gh"), [
       "#!/bin/sh",
       'printf "%s\\n" "$@" > "$FAKE_DIR/args"',
-      'while [ $# -gt 0 ]; do [ "$1" = --jq ] && exec jq -r "$2" "$FAKE_DIR/runs.json"; shift; done',
-      "cat \"$FAKE_DIR/runs.json\"",
+      '[ -n "$FAKE_FAIL" ] && exit 1',
+      'cat "$FAKE_DIR/pages"',
     ].join("\n"));
     chmodSync(join(dir, "gh"), 0o755);
-    // `gh run list` shows a re-run as ONE run (its latest attempt), so the attempts beyond the
-    // first are added from GITHUB_RUN_ATTEMPT, a default env var on the runner.
-    const run = (budget, attempt = "1") => {
+    const run = (budget, extra = {}) => {
       const out = join(dir, "out");
       writeFileSync(out, "");
       const r = spawnSync("bash", ["-e"], {
@@ -1201,24 +1208,30 @@ test("the round step runs before the review and counts this PR's uncancelled run
         encoding: "utf8",
         env: {
           ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, GITHUB_OUTPUT: out,
-          GH_TOKEN: "x", REPO: "o/r", HEAD_REF: "feat/$(touch pwned)", PR_CREATED_AT: "2026-10-16T12:00:00Z",
-          GITHUB_WORKFLOW_REF: "o/r/.github/workflows/claude-code-review.yml@refs/pull/7/merge", BUDGET: budget,
-          GITHUB_RUN_ATTEMPT: attempt,
+          GITHUB_ACTION_PATH: actionPath("review-round"), GH_TOKEN: "x", REPO: "o/r", PR: "7", BUDGET: budget, ...extra,
         },
       });
-      assert.equal(r.status, 0, `the round step failed:\n${r.stdout}${r.stderr}`);
-      return Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map((l) => l.split("=")));
+      return { r, outputs: Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").filter(Boolean).map((l) => l.split("="))) };
     };
-    assert.deepEqual(run("5"), { n: "3", budget: "5" }, "3 uncancelled runs, budget from the variable");
-    assert.deepEqual(run(""), { n: "3", budget: "3" }, "no variable (no auto-merge): budget 3");
-    assert.deepEqual(run("0"), { n: "3", budget: "3" }, "not a whole number ≥ 1: budget 3, as watch-pr reads it");
-    assert.deepEqual(run("5", "3"), { n: "5", budget: "5" }, "this run's third attempt adds two re-run rounds");
+    const ok = (budget, extra) => {
+      const { r, outputs } = run(budget, extra);
+      assert.equal(r.status, 0, `the round step failed:\n${r.stdout}${r.stderr}`);
+      return outputs;
+    };
+    assert.deepEqual(ok("5"), { n: "3", budget: "5" }, "2 finished reviews, so round 3; budget from the variable");
+    assert.deepEqual(ok(""), { n: "3", budget: "3" }, "no variable (no auto-merge): budget 3");
+    assert.deepEqual(ok("0"), { n: "3", budget: "3" }, "not a whole number ≥ 1: budget 3, as watch-pr reads it");
+    // A re-run is counted by what earlier attempts finished, never by its attempt number.
+    assert.deepEqual(ok("3", { GITHUB_RUN_ATTEMPT: "4" }), { n: "3", budget: "3" }, "a re-run of a crashed round is that round, not a new one");
     const args = readFileSync(join(dir, "args"), "utf8").split("\n");
-    for (const [flag, value] of [["--workflow", "claude-code-review.yml"], ["--branch", "feat/$(touch pwned)"],
-      ["--event", "pull_request"], ["--repo", "o/r"]]) {
-      assert.equal(args[args.indexOf(flag) + 1], value, `gh run list ${flag}`);
-    }
-    assert.ok(!existsSync(join(dir, "..", "pwned")) && !existsSync("pwned"), "the branch name was executed");
+    assert.ok(args.includes("--paginate") && args.includes("repos/o/r/issues/7/comments?per_page=100"), `gh api args: ${args}`);
+
+    writeFileSync(join(dir, "pages"), "[]");
+    assert.deepEqual(ok(""), { n: "1", budget: "3" }, "no finished review yet: round 1");
+
+    const { r, outputs } = run("", { FAKE_FAIL: "1" });
+    assert.notEqual(r.status, 0, "a failed read must fail the step, not guess a round");
+    assert.deepEqual(outputs, {}, "no round is output on a failed read");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -2377,9 +2390,25 @@ test("the fix workflow's round step end to end against a fake gh", () => {
   assert.ok(!spent.output && spent.labels, "at the budget the PR is labelled, not fixed");
   assert.match(spent.comment, /^\*\*Not fixed: budget spent — round 3 of 3 still has 1 blocking finding\(s\)\.\*\*/);
   assert.match(spent.comment, /https:\/\/x\/c1/, "the comment links the last review");
+  // A person pushed past the budget and the next round still blocks: still stopped, never fixed.
+  const past = run({ status: "Round 4 of 3 · VERDICT: BLOCKING 2" });
+  assert.ok(past.status === 0 && !past.output && past.labels, `past the budget the PR is labelled, not fixed:\n${past.log}`);
+  const one = run({ status: "Round 1 of 1 · VERDICT: BLOCKING 1" });
+  assert.ok(one.status === 0 && !one.output && one.labels, "a budget of 1 stops at round 1");
+  // Extra words would shift the `read` fields, so such a line is no status line at all.
+  const shifted = run({ status: "Round 1 of 3 extra · VERDICT: BLOCKING 1" });
+  assert.ok(shifted.status === 0 && !shifted.output && /::warning::/.test(shifted.log), "a malformed status line is never acted on");
 
-  const none = run({ status: "no status line here" });
-  assert.ok(none.status === 0 && !none.output && /::warning::/.test(none.log), "no status line: warn, do nothing");
+  // An unfinished review leaves no status line and nothing re-runs it: a person takes over.
+  for (const [what, status] of [["none", "no status line here"], ["kept Reviewing…", "Round 2 of 3 · Reviewing…"],
+    ["two", "Round 2 of 3 · VERDICT: CLEAN\nRound 2 of 3 · VERDICT: CLEAN"]]) {
+    const r = run({ status });
+    assert.ok(r.status === 0 && !r.output, `${what}: never fixed:\n${r.log}`);
+    assert.ok(r.labels, `${what}: labelled needs-human`);
+    assert.match(r.comment, /^\*\*Not fixed: needs-human — review run 99 left no single /, `${what}: says why`);
+    assert.match(r.comment, /https:\/\/github\.com\/o\/r\/actions\/runs\/99/, `${what}: links the run`);
+    assert.match(r.comment, /\*\*What to do:\*\* /, `${what}: says what to do`);
+  }
 });
 
 // The one job that runs `npm test`, with nothing installed first.
