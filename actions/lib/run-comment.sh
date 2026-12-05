@@ -52,24 +52,33 @@ run_comment() {
 # approval, a startup failure) leave no verdict. The comments are this PR's own, so another PR on
 # a branch of the same name, earlier or a fork's at the same time, never adds to it.
 #
-# A finished review is a tracking comment (the bots above, the job link) with exactly ONE
-# `Round <n> of <b> · VERDICT: …` line outside code fences: the verify step refuses any other, and
-# claude.yml's comments carry a job link but never a status line. Every page, from the start.
+# A finished review is a tracking comment (the bots above, the job link) the verify step would
+# pass on its lines: outside code fences, exactly ONE `Round <n> of <b> · ` status line, exactly
+# ONE `VERDICT: …` line, and the status line reading that verdict. So a kept `Reviewing…` line
+# beside the swapped one, or a status line with no verdict line, is UNREVIEWED here as there, and
+# its re-run is that round. Its checklist is not re-checked: a review verify failed on unticked
+# boxes alone still reached its verdict. claude.yml's comments carry a job link but never a
+# status line. Every page, from the start.
 finished_rounds() {
   local comments
   comments=$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100") || return 1
   # Per line: CR and trailing whitespace dropped, fences toggle, as the verify step's awk reads it.
   printf '%s' "$comments" | jq -s --arg bot "$CLAUDE_BOT" '
-    def status_lines:
+    def finished:
       split("\n")
-      | reduce (.[] | sub("\r$"; "") | sub("\\s+$"; "")) as $l ({fence: false, n: 0};
+      | reduce (.[] | sub("\r$"; "") | sub("\\s+$"; "")) as $l ({fence: false, statuses: [], verdicts: []};
           if ($l | test("^\\s*```")) then .fence = (.fence | not)
-          elif (.fence | not) and ($l | test("^Round [0-9]+ of [0-9]+ · VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$")) then .n += 1
+          elif .fence then .
+          elif ($l | test("^Round [0-9]+ of [0-9]+ · ")) then .statuses += [$l]
+          elif ($l | test("^VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$")) then .verdicts += [$l]
           else . end)
-      | .n;
+      | . as $r
+      | ($r.statuses | length) == 1 and ($r.verdicts | length) == 1
+        and ($r.statuses[0] | test("^Round [0-9]+ of [0-9]+ · VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$"))
+        and ($r.statuses[0] | endswith(" · " + $r.verdicts[0]));
     add // []
     | map(select((.user.login // "") == $bot or (.user.login // "") == "github-actions[bot]"))
     | map(select((.body // "") | test("actions/runs/[0-9]+")))
-    | map(select(((.body // "") | status_lines) == 1))
+    | map(select((.body // "") | finished))
     | length'
 }

@@ -1191,6 +1191,11 @@ test("the round step runs before the review and counts this PR's finished review
       c("claude[bot]", job(6), "", "Round 3 of 3 · VERDICT: CLEAN", "Round 3 of 3 · VERDICT: CLEAN"), // two status lines, refused by verify: not a round
       c("claude[bot]", "Round 3 of 3 · VERDICT: CLEAN"), // no job link: not a tracking comment
       c("claude[bot]", job(7), "", "Tag reply, no status line"), // claude.yml's comment: not a round
+      // Each fails verify UNREVIEWED, so its re-run is that round: not a round here either.
+      c("claude[bot]", job(8), "", "Round 3 of 3 · Reviewing…", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: CLEAN"), // kept Reviewing… line
+      c("claude[bot]", job(9), "", "Round 3 of 3 · VERDICT: CLEAN"), // no verdict line
+      c("claude[bot]", job(10), "", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: BLOCKING 1"), // status and verdict disagree
+      c("claude[bot]", job(11), "", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: CLEAN", "VERDICT: CLEAN"), // two verdict lines
     ];
     writeFileSync(join(dir, "pages"), JSON.stringify(page1) + JSON.stringify(page2));
     writeFileSync(join(dir, "gh"), [
