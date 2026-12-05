@@ -60,10 +60,13 @@ fi
 #    closed, and not by branch alone, which an earlier PR from the same branch name shares. A
 #    failed run counts: review.yml fails a BLOCKING round on purpose. A fork PR's review gets no
 #    secrets, so its run left no comment and step 3 skips it. A branch name may hold `&`, so it
-#    is encoded into the query.
+#    is encoded into the query. NO `status=` filter: with `branch=` it returned no run for a review
+#    that had finished minutes before (PR #47), so nothing was filed. Finished is decided here
+#    instead: `conclusion` stays null until a run completes, so the success/failure test already
+#    drops one still running.
 shas=$(gh api "repos/$GH_REPO/pulls/$PR/commits?per_page=100" --paginate --jq '.[].sha' | jq -Rsc 'split("\n") | map(select(length > 0))')
 branch=$(jq -rn --arg b "$HEAD_BRANCH" '$b | @uri')
-runs=$(gh api "repos/$GH_REPO/actions/workflows/$REVIEW_WORKFLOW_FILE/runs?event=pull_request&status=completed&branch=$branch&per_page=100" \
+runs=$(gh api "repos/$GH_REPO/actions/workflows/$REVIEW_WORKFLOW_FILE/runs?event=pull_request&branch=$branch&per_page=100" \
   | jq -r --argjson shas "$shas" '[.workflow_runs[] | select((.conclusion == "success" or .conclusion == "failure") and (.head_sha | IN($shas[])))] | sort_by(.run_started_at) | reverse[] | [.id, .run_started_at, .html_url] | @tsv')
 if [ -z "$runs" ]; then
   echo "No review ran on PR #$PR: nothing to file."
