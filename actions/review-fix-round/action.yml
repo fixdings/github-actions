@@ -1,5 +1,5 @@
 name: Read the review round
-description: Decides whether the fixer acts on a review run — Claude's own open PR, an unmoved head, a BLOCKING round under budget — and labels the PR needs-human once the budget is spent.
+description: Decides whether the fixer acts on a review run — Claude's own open PR, an unmoved head, a BLOCKING round under budget — and labels the PR needs-human once the budget is spent or the review left no status line.
 outputs:
   fix:
     description: "`yes` when the round is to be fixed."

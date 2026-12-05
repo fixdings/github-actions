@@ -25,14 +25,24 @@ review=$(run_comment "$GH_REPO" "$PR" "$RUN_ID" "$RUN_STARTED_AT")
 body=$(printf '%s' "$review" | jq -r '.body // ""')
 url=$(printf '%s' "$review" | jq -r '.html_url // ""')
 
-# The status line, outside code fences. `.+` stands in for the middle dot so the match
-# does not depend on the runner locale reading UTF-8.
+# The status line, outside code fences. `[^ ]+` stands in for the middle dot so the match
+# does not depend on the runner locale reading UTF-8 — one word, no spaces, so the `read`
+# below always lands each field where it expects it.
 status=$(printf '%s\n' "$body" | awk '
   { sub(/\r$/, ""); sub(/[[:space:]]+$/, "") }
   /^[[:space:]]*```/ { fence = !fence; next }
-  !fence && /^Round [0-9]+ of [0-9]+ .+ VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$/ { print }')
+  !fence && /^Round [0-9]+ of [0-9]+ [^ ]+ VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$/ { print }')
+# No single status line is a review that never finished (the verify step failed it UNREVIEWED)
+# or left no comment at all. Nothing re-runs it, so the PR would sit with no one on it: hand it
+# to a person, as the budget stop below does.
 if [ "$(printf '%s' "$status" | grep -c .)" -ne 1 ]; then
-  echo "::warning::Review run $RUN_ID left no single status line, so there is nothing to fix from. The gate reports the review itself."
+  run_link="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/$RUN_ID"
+  f=$(mktemp)
+  printf '**Not fixed: needs-human — review run %s left no single `Round <n> of <b> · VERDICT: …` line, so there is nothing to fix from.**\n\nReview run: %s\n\n**What to do:** open the run, fix the cause and re-run it. A re-run keeps the workflow version the run started with, so a failure a new release fixes needs a fresh run instead: push to the branch, or close and reopen the PR.\n' \
+    "$RUN_ID" "$run_link" > "$f"
+  gh pr comment "$PR" --body-file "$f" || echo "::warning::Could not comment on PR #$PR."
+  label_needs_human "$PR"
+  echo "::warning::Review run $RUN_ID left no single status line: handed to a person."
   exit 0
 fi
 read -r _ n _ budget _ _ verdict blocking <<< "$status"
