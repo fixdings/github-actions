@@ -1989,7 +1989,9 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
 
   const STARTED = "2026-10-06T10:00:00Z";
   const key = (url) => url.replace(/[^A-Za-z0-9]/g, "_");
-  const RUNS = "repos/o/r/actions/workflows/claude-code-review.yml/runs?event=pull_request&status=completed&branch=feat%26x&per_page=100";
+  // No `status=` in the query: with `branch=` it hid a finished run (PR #47). The fake answers only
+  // this exact URL, so putting it back fails here.
+  const RUNS = "repos/o/r/actions/workflows/claude-code-review.yml/runs?event=pull_request&branch=feat%26x&per_page=100";
   const COMMENTS = `repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`;
   const review = (findings) => ({ id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
     html_url: "https://github.com/o/r/pull/7#issuecomment-1",
@@ -2005,6 +2007,9 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
       { id: 99, conclusion: "failure", head_sha: "b2", run_started_at: STARTED, html_url: "https://github.com/o/r/actions/runs/99", pull_requests: [] },
       { id: 100, conclusion: "success", head_sha: "c3", run_started_at: "2026-10-07T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/100", pull_requests: [] },
       { id: 101, conclusion: "cancelled", head_sha: "b2", run_started_at: "2026-10-06T11:00:00Z", html_url: "https://github.com/o/r/actions/runs/101", pull_requests: [] },
+      // The query no longer filters by status, so a run still going comes back too, with no
+      // conclusion: never the last review (its comment's URL is not in the fake, so reading it fails).
+      { id: 102, status: "in_progress", conclusion: null, head_sha: "b2", run_started_at: "2026-10-08T10:00:00Z", html_url: "https://github.com/o/r/actions/runs/102", pull_requests: [] },
     ] },
     [COMMENTS]: [review("- [blocking] (80) **Race** `a.js:3`\n  its scenario, see #12 and @owner\n- [non-blocking] (50) a nit")],
   };
