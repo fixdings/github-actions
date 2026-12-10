@@ -68,8 +68,11 @@ if (!changes.length) {
   console.log(`Nothing here breaks a caller written for ${base}.`);
 } else if (title === undefined) {
   console.log(`Breaks callers written for ${base}:\n${list}`);
-} else if (marksBreaking(title)) {
-  console.log(`Breaks callers written for ${base}, and the title marks it (\`!\`), so it releases a new major:\n${list}`);
+} else if (marksBreaking(title) || pending) {
+  // A `!` subject merged since the base tag already releases the next major, and
+  // release-version.sh bumps once over every subject since the tag: this PR ships inside it.
+  const why = marksBreaking(title) ? "the title marks it (`!`)" : "a `!` merged since it marks it";
+  console.log(`Breaks callers written for ${base}, and ${why}, so it releases a new major:\n${list}`);
 } else {
   // The title is PR-controlled, so it is never echoed into the log.
   console.log(`::error::This PR breaks callers written for ${base}, but its title has no \`!\`, so it would release as a minor or patch under every installed caller. Mark the title (\`feat!: …\`) and move the callers in callers/, or keep the old interface.`);
