@@ -99,12 +99,16 @@ test("the tag job's own token is read-only", () => {
   assert.doesNotMatch(job[1], /^ {6}[\w-]+: write$/m, "nothing on the tag job's github.token may be write");
 });
 
-// The `permission-*` inputs of a create-github-app-token step, by its `id`: the token's only
-// scopes, since an app token is not bounded by the job's `permissions:`.
+// A mint step's scopes, by its `id`: the token's only scopes, since an app token is not bounded by
+// the job's `permissions:`. Either create-github-app-token's `permission-*` inputs or
+// actions/app-token's `permissions` block (REST names, `pull_requests`), read in the former's names.
 const mintPermissions = (src, id = "app") => {
-  const step = src.match(new RegExp(`^ {8}id: ${id}\\n {8}uses: actions/create-github-app-token@v\\d+\\n {8}with:\\n((?: {10}.+\\n)+)`, "m"));
-  assert.ok(step, `no create-github-app-token step with id ${id}`);
-  return Object.fromEntries([...step[1].matchAll(/^ {10}permission-([\w-]+): (\w+)$/gm)].map((m) => [m[1], m[2]]));
+  const step = src.match(new RegExp(`^ {8}id: ${id}\\n {8}uses: (actions/create-github-app-token@v\\d+|\\./\\.fixdings-actions/actions/app-token)\\n {8}with:\\n((?: {10}.+\\n)+)`, "m"));
+  assert.ok(step, `no mint step with id ${id}`);
+  const lines = step[1].startsWith("./")
+    ? [...step[2].matchAll(/^ {12}([a-z_]+): (\w+)$/gm)].map((m) => [m[1].replaceAll("_", "-"), m[2]])
+    : [...step[2].matchAll(/^ {10}permission-([\w-]+): (\w+)$/gm)].map((m) => [m[1], m[2]]);
+  return Object.fromEntries(lines);
 };
 
 // Every workflow but the gate acts as the fixdings app: its client ID comes in as an input, its
@@ -130,27 +134,39 @@ test("each Claude workflow mints its own fixdings app token, narrowed per job", 
   }
   for (const name of ["tag.yml", "review-fix.yml"]) {
     const src = readWorkflow(`.github/workflows/${name}`);
-    assert.match(src, /^ {10}bot_id: \$\{\{ steps\.bot\.outputs\.id \}\}$/m, `${name}: commits need the app's bot id`);
+    assert.match(src, /^ {10}bot_id: \$\{\{ steps\.app\.outputs\.bot-id \}\}$/m, `${name}: commits need the app's bot id`);
     assert.match(src, /^ {10}bot_name: \$\{\{ steps\.app\.outputs\.app-slug \}\}\[bot\]$/m, `${name}: commits need the app's bot name`);
   }
 });
 
 // A step after the review has run the PR's own code may hold a token, never the private key: that
-// code can write $GITHUB_ENV (NODE_OPTIONS) and so run inside the next Node action.
-test("no app token is minted after Claude has run", () => {
+// code can write $GITHUB_ENV (NODE_OPTIONS) or rewrite a cached action, and so run inside a later
+// Node action. create-github-app-token's post step is handed `private-key` at the job's end, so a
+// job that runs Claude mints with actions/app-token (no post step) and revokes the token itself.
+test("no step after Claude receives the app's private key", () => {
   for (const name of ["tag.yml", "review.yml", "review-fix.yml"]) {
     const src = readWorkflow(`.github/workflows/${name}`);
     const claude = src.indexOf("uses: anthropics/claude-code-action@");
     assert.ok(claude > 0, `${name}: no Claude step`);
-    assert.ok(!src.slice(claude).includes("create-github-app-token"), `${name}: a mint after Claude hands it the key`);
+    assert.doesNotMatch(src, /uses: actions\/create-github-app-token@/, `${name}: its post step hands the key to a Node process after Claude`);
+    assert.ok(src.indexOf("uses: ./.fixdings-actions/actions/app-token") < claude, `${name}: mint with actions/app-token before Claude`);
+    assert.ok(!/private-key|PRIVATE_KEY/.test(src.slice(claude)), `${name}: a step after Claude names the key`);
+    const revoke = src.match(/^ {6}- name: Revoke the app token\n((?: {8}.+\n)+)/m);
+    assert.ok(revoke && src.indexOf(revoke[0]) > claude, `${name}: no revoke step after Claude`);
+    assert.match(revoke[1], /^ {8}if: \$\{\{ always\(\) && steps\.app\.outputs\.token != '' \}\}$/m, `${name}: revoke whatever the outcome`);
+    assert.match(revoke[1], /gh api -X DELETE installation\/token/, `${name}: revoke the installation token`);
   }
+  const action = readFileSync(join(REPO_DIR, "actions/app-token/action.yml"), "utf8");
+  assert.match(action, /^ {2}using: composite$/m, "app-token must stay composite: a node action has a post step");
+  assert.doesNotMatch(action, /^\s+post:/m, "app-token must have no post step");
 });
 
 test("the tag checkout keeps its credentials; the fixer's does not", () => {
   const checkoutBeforeClaude = (f) => {
     const src = readWorkflow(f);
     return [...src.slice(0, src.indexOf("uses: anthropics/claude-code-action@"))
-      .matchAll(/uses: actions\/checkout@[^\n]*\n(?: {8}.*\n)*/g)].map(([c]) => c);
+      .matchAll(/uses: actions\/checkout@[^\n]*\n(?: {8}.*\n)*/g)].map(([c]) => c)
+      .filter((c) => !/^ {10}path: \.fixdings-actions$/m.test(c));
   };
   // Tag mode's setupBranch runs `git fetch origin` before it puts the App token on origin, so
   // without the checkout's token every run on a private repo fails there.

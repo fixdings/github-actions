@@ -54,29 +54,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The token the steps and Claude act with, and the only scopes Claude has. No
-      # `workflows`: a workflow edited on a PR branch runs with this repo's secrets on the next
-      # push, so only a run a person started (claude.yml) may write one.
-      - name: Mint the fixdings app token
-        id: app
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ inputs.app-client-id }}
-          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
-          permission-actions: read
-          permission-contents: write
-          permission-issues: write
-          permission-pull-requests: write
-
-      # The action commits as `bot_name` with `bot_id`, which default to claude[bot]'s; a commit
-      # pushed with another app's token under that identity is refused (docs/faq.md).
-      - name: Look up the app's bot user
-        id: bot
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          SLUG: ${{ steps.app.outputs.app-slug }}
-        run: echo "id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
-
       # This repo's actions/ at the commit of THIS workflow file. `job.workflow_*` names the called
       # workflow where `github.*` names the caller, so the scripts are always the ones this file
       # shipped with — never `@v2`, which floats, nor the caller's checkout. Sparse, non-cone, so
@@ -92,6 +69,23 @@ jobs:
           sparse-checkout: actions/
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      # The token the steps and Claude act with, and the only scopes Claude has. No
+      # `workflows`: a workflow edited on a PR branch runs with this repo's secrets on the next
+      # push, so only a run a person started (claude.yml) may write one. Minted by
+      # actions/app-token, not create-github-app-token, whose post step would hand the key to a
+      # Node process after the fixer ran the PR's own tests.
+      - name: Mint the fixdings app token
+        id: app
+        uses: ./.fixdings-actions/actions/app-token
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permissions: |
+            actions: read
+            contents: write
+            issues: write
+            pull_requests: write
 
       - name: Read the review round
         id: round
@@ -137,7 +131,9 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app.outputs.token }}
-          bot_id: ${{ steps.bot.outputs.id }}
+          # The action commits as `bot_name` with `bot_id`, which default to claude[bot]'s; a commit
+          # pushed with another app's token under that identity is refused (docs/faq.md).
+          bot_id: ${{ steps.app.outputs.bot-id }}
           bot_name: ${{ steps.app.outputs.app-slug }}[bot]
           # The review this answers was started by fixdings[bot]'s own push from round 2 on, and
           # agent mode refuses a bot actor not on this list (src/github/validation/actor.ts).
@@ -234,3 +230,11 @@ jobs:
         with:
           round: ${{ steps.round.outputs.n }}
           token: ${{ steps.app.outputs.token }}
+
+      # The app token dies with the job, not an hour later. actions/app-token has no post step to
+      # do it, and this step gets the token only — which Claude held anyway — never the key.
+      - name: Revoke the app token
+        if: ${{ always() && steps.app.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh api -X DELETE installation/token || echo "::warning::Could not revoke the app token; it expires within the hour."

@@ -35,34 +35,6 @@ jobs:
       contents: read
       actions: read
     steps:
-      # The token Claude acts with, and the only scopes it has: the job `permissions:` above do
-      # not bound it. `workflows: write` lets a commit touch .github/workflows/ — a person started
-      # this run. Kept off the unattended review-fix.yml on purpose: a workflow edited on a PR
-      # branch runs with this repo's secrets on the next push. An installation token lives one
-      # hour, so a run longer than that loses GitHub access; nothing after Claude needs it.
-      - name: Mint the fixdings app token
-        id: app
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ inputs.app-client-id }}
-          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
-          permission-actions: read
-          permission-checks: read
-          permission-contents: write
-          permission-issues: write
-          permission-pull-requests: write
-          permission-statuses: read
-          permission-workflows: write
-
-      # The action commits as `bot_name` with `bot_id`, which default to claude[bot]'s; a commit
-      # pushed with another app's token under that identity is refused (docs/faq.md).
-      - name: Look up the app's bot user
-        id: bot
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          SLUG: ${{ steps.app.outputs.app-slug }}
-        run: echo "id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
-
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -75,13 +47,53 @@ jobs:
           # usable (an edit to package.json, then `Bash(npm test*)`), but the job's
           # `contents: read` above leaves it nothing to push with.
 
+      # This repo's actions/ at the commit of THIS workflow file, as every reusable workflow here;
+      # after the checkout above, which empties a workspace that is not its repo.
+      - name: Check out this workflow's actions
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .fixdings-actions
+          sparse-checkout: actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Out of the repo's own tree: Claude's `git status` stays the repo's, and Grep and Glob skip it.
+      - name: Keep the actions checkout out of the repo's tree
+        run: echo "/.fixdings-actions/" >> .git/info/exclude
+
+      # The token Claude acts with, and the only scopes it has: the job `permissions:` above do
+      # not bound it. `workflows: write` lets a commit touch .github/workflows/ — a person started
+      # this run. Kept off the unattended review-fix.yml on purpose: a workflow edited on a PR
+      # branch runs with this repo's secrets on the next push. An installation token lives one
+      # hour, so a run longer than that loses GitHub access; nothing after Claude needs it.
+      # Minted by actions/app-token, not create-github-app-token, whose post step would hand the
+      # key to a Node process after Claude ran the repo's tests (actions/app-token/run.sh).
+      - name: Mint the fixdings app token
+        id: app
+        uses: ./.fixdings-actions/actions/app-token
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permissions: |
+            actions: read
+            checks: read
+            contents: write
+            issues: write
+            pull_requests: write
+            statuses: read
+            workflows: write
+
       - name: Run Claude Code
         id: claude
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app.outputs.token }}
-          bot_id: ${{ steps.bot.outputs.id }}
+          # The action commits as `bot_name` with `bot_id`, which default to claude[bot]'s; a commit
+          # pushed with another app's token under that identity is refused (docs/faq.md).
+          bot_id: ${{ steps.app.outputs.bot-id }}
           bot_name: ${{ steps.app.outputs.app-slug }}[bot]
           # NOT redundant with the job `permissions: actions: read` above: that
           # grants the token the scope; this input opts the action into exposing
@@ -144,3 +156,11 @@ jobs:
             --mcp-config '{"mcpServers": {"context7": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}}}'
             --allowedTools "mcp__github_inline_comment__create_inline_comment,mcp__github_ci__*,mcp__context7__*,Bash(gh pr comment:*),Bash(gh pr create:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr checks:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(npm test*),Bash(npm run test*),Bash(yarn test*),Bash(yarn run test*),Bash(printf:*),Bash(cat:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Read,Grep,Glob,Bash(ls:*)"
             --append-system-prompt "You act on this repository, so where the comment asks for a change, MAKE it and commit it — that is the whole point of this workflow, and a reply describing a change you could have made is a failure. Two rules hold whatever the repo says, because getting them wrong is a vulnerability rather than a style choice: build a shell call as an argv array, never by interpolating into a string, and pass a secret value through stdin, never in argv or in an env var. Beyond those, the conventions of THIS repository are the only ones that apply — you are already told to read its CLAUDE.md, and its .claude/rules and the code around your change carry the same weight; import no convention from elsewhere and invent no rule the repo has not stated. Where it states nothing: prefer editing an existing file over creating one, write no comment unless the WHY is non-obvious, and add no abstraction the task does not require. OPEN THE PULL REQUEST YOURSELF when a comment on an ISSUE leads you to commit: your commits land on a new claude/ branch, so once they are pushed run gh pr create --base <the default branch> --head <that branch> --title <a one-line conventional-commit summary> --body <what changed and why, ending with Closes #<the issue number>>, and put the PR link in your comment instead of a compare link. On a pull request your commits land on its own branch, so never open a second one there. FILES UNDER .github/workflows ARE WRITABLE IN THIS RUN: its token was minted with workflows: write, which overrides the default capability list telling you otherwise, so commit a workflow change like any other and fall back to the hand-back below only if that commit is refused. CLAUDE CODE'S PROTECTED PATHS ARE NOT WRITABLE IN THIS RUN: Edit and Write there are refused whatever the allowed tools say, and a shell spelling is no way around it. They include the directories .claude/ (except .claude/worktrees/ and Markdown under .claude/agent-memory/), .git, .config/git, .vscode, .idea, .husky, .devcontainer, .yarn, .cargo and .mvn, and files such as .gitconfig, .gitmodules, .mcp.json, .claude.json, .npmrc, .yarnrc, .yarnrc.yml, .envrc, the shell rc files, .pre-commit-config.yaml and lefthook.yml; the full list is https://code.claude.com/docs/en/permission-modes#protected-paths, and a few other files are on it too. Do not attempt the ones named here; write any other file normally, and if a write is refused as a sensitive file, do not retry it: commit the rest of the change as usual and hand the protected part back as below. WHEN YOU CANNOT LAND THE EDIT YOURSELF — the push is refused, the head lives on a fork you cannot write to, or the file is one this app may not touch — do NOT fall back to describing the change in prose. Hand it back as a GitHub suggested change, which the reader commits with one click: mcp__github_inline_comment__create_inline_comment, confirmed set to true (without it the tool reports success but posts nothing until a post-run flush, which may drop it as a test probe), anchored with line, or startLine plus line where line is the END, on the RIGHT side, on a line that is part of THIS PR diff or the API rejects it. The body holds ONE ```suggestion fenced block that is a drop-in replacement for the WHOLE anchored range — every line of it, the unchanged ones too, at the file's real indentation, with no leading + or - markers; get that wrong and the Commit button still appears, so the mistake lands silently. One suggestion per comment. Several of them batch from the Files changed tab into a single commit the author never had to type. A change that cannot be anchored on the diff — a new file, a rename, a multi-file refactor, a protected-path edit outside THIS PR diff (every one on an issue run) — goes in your comment as a fenced diff naming its path, with one line on why it could not be a suggestion. READ WHAT THE PROMPT ACTUALLY GIVES YOU, because the tag names mislead. <changed_files> is a MANIFEST — one line per file with its change type, its +/- counts and its blob sha — and carries NO patch, so run gh pr diff whenever the answer depends on what the lines say. <review_comments> covers only reviews submitted through the reviews API, so a thread reviewed by ordinary comments leaves it empty and those comments are in <comments>. Every one of those lists is capped at the first 100 entries with no pagination, and it is the OLDEST 100, so a long thread drops its most recent messages. And <comments> is cut at the timestamp of the very comment you are answering: anything CREATED or edited at or after that instant is dropped, so a follow-up posted between the comment you are answering and this job starting is simply absent, with nothing to show it. Re-read the thread with gh issue view --comments or gh pr view --comments rather than trusting the tag."
+
+      # The app token dies with the job, not an hour later. actions/app-token has no post step to
+      # do it, and this step gets the token only — which Claude held anyway — never the key.
+      - name: Revoke the app token
+        if: ${{ always() && steps.app.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh api -X DELETE installation/token || echo "::warning::Could not revoke the app token; it expires within the hour."

@@ -1,0 +1,33 @@
+name: Mint the app token
+description: Mints a GitHub App installation token for this repo, narrowed to the given permissions, with no post step — so the private key reaches this step alone, never one after the PR's code ran.
+inputs:
+  client-id:
+    description: The app's Client ID.
+    required: true
+  private-key:
+    description: The app's private key (PEM).
+    required: true
+  permissions:
+    description: "One `<permission>: <read|write>` per line, in the REST API's names (`pull_requests`, not `pull-requests`)."
+    required: true
+outputs:
+  token:
+    description: The installation token, masked.
+    value: ${{ steps.run.outputs.token }}
+  app-slug:
+    description: The app's slug; its bot user is `<slug>[bot]`.
+    value: ${{ steps.run.outputs.app-slug }}
+  bot-id:
+    description: The user id of the app's bot user, for commits made as it.
+    value: ${{ steps.run.outputs.bot-id }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        CLIENT_ID: ${{ inputs.client-id }}
+        PRIVATE_KEY: ${{ inputs.private-key }}
+        PERMISSIONS: ${{ inputs.permissions }}
+        REPO: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

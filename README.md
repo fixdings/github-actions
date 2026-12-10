@@ -30,7 +30,7 @@ An installer reads `callers/manifest.json` and copies each file it names, unchan
 | Field | Meaning |
 |---|---|
 | `callers[].source` | The file's path in this repo. It is installed as `.github/workflows/<its file name>`. |
-| `callers[].group` | `claude`: the four installed together. `auto-merge`: the opt-in gate. `dependabot`: the Dependabot failure filer, needing no secret. |
+| `callers[].group` | `claude`: the four installed together. `auto-merge`: the opt-in gate. `dependabot`: the Dependabot failure filer, needing the fixdings app's variable and key (as Dependabot secrets) like the others. |
 | `callers[].vars` | Repo variables the caller reads. The app Client IDs (`FIXDINGS_APP_CLIENT_ID`, `FIXDINGS_APPROVAL_APP_CLIENT_ID`) are required; the rest optional. |
 | `callers[].secrets` | Repo or org secrets the caller passes on; all required. |
 | `secrets` | Every secret any caller passes on: the union of `callers[].secrets`. |
