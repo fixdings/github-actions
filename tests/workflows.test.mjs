@@ -57,8 +57,8 @@ test("the Claude tag workflow runs only for a comment that says @claude", () => 
   // Both caller events carry the text at the same path, so one check covers both.
   const gate = collapsed(src.match(/^ {4}if: \|\n(?: {6}.*\n)*/m)?.[0] ?? "");
   assert.match(gate, /contains\(github\.event\.comment\.body, '@claude'\)/, "no @claude gate");
-  // The action posts as claude[bot], so without this it re-fires on its own output.
-  assert.match(gate, /github\.actor != 'claude\[bot\]'/, "no self-trigger guard");
+  // The action posts as fixdings[bot], so without this it re-fires on its own output.
+  assert.match(gate, /github\.actor != 'fixdings\[bot\]'/, "no self-trigger guard");
   // Dead config that still claims a behaviour the triggers no longer support.
   assert.doesNotMatch(src, /label_trigger:/, "label_trigger outlived the label triggers");
 });
@@ -91,14 +91,59 @@ test("no Claude workflow grants a file tool by its bare name; the writers edit t
 });
 
 test("the tag job's own token is read-only", () => {
-  // Claude commits, comments and opens PRs with the App token; the checkout credential left in
-  // git config holds github.token, which is what PR #16's run pushed with.
+  // Claude commits, comments and opens PRs with the fixdings app token; the checkout credential
+  // left in git config holds github.token, which is what PR #16's run pushed with.
   const job = readWorkflow(TAG_WORKFLOW).match(/^ {4}permissions:\n((?: {6}.+\n)+)/m);
   assert.ok(job, "no job permissions in the tag workflow");
-  for (const scope of ["contents", "pull-requests", "issues"]) {
-    assert.match(job[1], new RegExp(`^ {6}${scope}: read$`, "m"), `the tag job's github.token must not write ${scope}`);
+  assert.match(job[1], /^ {6}contents: read$/m, "the tag job's github.token must not write contents");
+  assert.doesNotMatch(job[1], /^ {6}[\w-]+: write$/m, "nothing on the tag job's github.token may be write");
+});
+
+// The `permission-*` inputs of a create-github-app-token step, by its `id`: the token's only
+// scopes, since an app token is not bounded by the job's `permissions:`.
+const mintPermissions = (src, id = "app") => {
+  const step = src.match(new RegExp(`^ {8}id: ${id}\\n {8}uses: actions/create-github-app-token@v\\d+\\n {8}with:\\n((?: {10}.+\\n)+)`, "m"));
+  assert.ok(step, `no create-github-app-token step with id ${id}`);
+  return Object.fromEntries([...step[1].matchAll(/^ {10}permission-([\w-]+): (\w+)$/gm)].map((m) => [m[1], m[2]]));
+};
+
+// Every workflow but the gate acts as the fixdings app: its client ID comes in as an input, its
+// key as a required secret, and each job mints a token narrowed to what that job does.
+test("each Claude workflow mints its own fixdings app token, narrowed per job", () => {
+  const expected = {
+    "tag.yml": { actions: "read", checks: "read", contents: "write", issues: "write", "pull-requests": "write", statuses: "read", workflows: "write" },
+    "review.yml": { actions: "read", checks: "read", contents: "read", issues: "write", "pull-requests": "write", statuses: "read" },
+    "review-fix.yml": { actions: "read", contents: "write", issues: "write", "pull-requests": "write" },
+    "followups.yml": { actions: "read", contents: "read", issues: "write", "pull-requests": "write" },
+    "dependabot-failures.yml": { actions: "read", contents: "read", issues: "write", "pull-requests": "write" },
+  };
+  for (const [name, perms] of Object.entries(expected)) {
+    const src = readWorkflow(`.github/workflows/${name}`);
+    assert.deepEqual(mintPermissions(src), perms, `${name}: the app token's scopes`);
+    assert.match(src, /^ {10}client-id: \$\{\{ inputs\.app-client-id \}\}$/m, `${name}: the client ID is the caller's input`);
+    assert.match(src, /^ {10}private-key: \$\{\{ secrets\.FIXDINGS_APP_PRIVATE_KEY \}\}$/m, `${name}: the fixdings app's key`);
+    assert.doesNotMatch(src, /id-token: write/, `${name}: no OIDC exchange, so no id-token`);
   }
-  assert.doesNotMatch(job[1], /^ {6}(?!id-token:)[\w-]+: write$/m, "only id-token (the OIDC exchange) may be write");
+  // Claude acts with that token, and commits as the app's bot user rather than claude[bot].
+  for (const name of ["tag.yml", "review.yml", "review-fix.yml"]) {
+    assert.match(readWorkflow(`.github/workflows/${name}`), /^ {10}github_token: \$\{\{ steps\.app\.outputs\.token \}\}$/m, `${name}: Claude gets the app token`);
+  }
+  for (const name of ["tag.yml", "review-fix.yml"]) {
+    const src = readWorkflow(`.github/workflows/${name}`);
+    assert.match(src, /^ {10}bot_id: \$\{\{ steps\.bot\.outputs\.id \}\}$/m, `${name}: commits need the app's bot id`);
+    assert.match(src, /^ {10}bot_name: \$\{\{ steps\.app\.outputs\.app-slug \}\}\[bot\]$/m, `${name}: commits need the app's bot name`);
+  }
+});
+
+// A step after the review has run the PR's own code may hold a token, never the private key: that
+// code can write $GITHUB_ENV (NODE_OPTIONS) and so run inside the next Node action.
+test("no app token is minted after Claude has run", () => {
+  for (const name of ["tag.yml", "review.yml", "review-fix.yml"]) {
+    const src = readWorkflow(`.github/workflows/${name}`);
+    const claude = src.indexOf("uses: anthropics/claude-code-action@");
+    assert.ok(claude > 0, `${name}: no Claude step`);
+    assert.ok(!src.slice(claude).includes("create-github-app-token"), `${name}: a mint after Claude hands it the key`);
+  }
 });
 
 test("the tag checkout keeps its credentials; the fixer's does not", () => {
@@ -540,40 +585,29 @@ test("no Claude workflow grants a wildcard rule for an unreviewed program", () =
   }
 });
 
-// claude-code-action does NOT use github.token: it exchanges the OIDC token for a Claude
-// App token whose scopes are DEFAULT_PERMISSIONS (contents/issues/pull_requests: write)
-// merged with `additional_permissions` (src/github/token.ts). So the job's `permissions:`
-// block cannot hold a reviewer to read-only — only a `contents: read` line here can, and
-// without it the allowlist is the sole thing between an injected instruction in the diff
-// and a commit. `actions: read` must survive alongside it or mcp__github_ci__* goes away.
+// claude-code-action does NOT use github.token: it takes the fixdings app token as
+// `github_token` (src/github/token.ts), whose scopes are only the mint step's `permission-*`
+// inputs. So the job's `permissions:` block cannot hold a reviewer to read-only — only
+// `permission-contents: read` there can, and without it the allowlist is the sole thing between
+// an injected instruction in the diff and a commit. `actions: read` in `additional_permissions`
+// must survive alongside it or mcp__github_ci__* goes away.
 test("the review workflow mints Claude's token without contents: write", () => {
   const src = readWorkflow(".github/workflows/review.yml");
-  // [\w-]+ because the action accepts hyphenated keys (`pull-requests: read`), and the
-  // value is cut at a trailing `#` so an inline comment does not end up in it.
-  const m = src.match(/additional_permissions: \|\n((?:\s+[\w-]+:[^\n]*\n)+)/);
+  assert.equal(mintPermissions(src).contents, "read", "the reviewer would hold contents: write");
+  const m = src.match(/additional_permissions: \|\n((?: {12}[\w-]+:[^\n]*\n)+)/);
   assert.ok(m, "no additional_permissions block in the review workflow");
-  const perms = Object.fromEntries(
-    m[1]
-      .trim()
-      .split("\n")
-      .map((l) => {
-        const i = l.indexOf(":");
-        return [l.slice(0, i).trim(), l.slice(i + 1).replace(/#.*$/, "").trim()];
-      }),
-  );
-  assert.equal(perms.contents, "read", "the reviewer would hold contents: write");
-  assert.equal(perms.actions, "read", "dropping this loses mcp__github_ci__*");
+  assert.match(m[1], /^ {12}actions: read$/m, "dropping this loses mcp__github_ci__*");
 });
 
 // A Dependabot PR's run has dependabot[bot] as actor and author; the action refuses a bot not in
 // `allowed_bots`, so without it every Dependabot PR's review fails before Claude starts. A PR a
-// workflow opened with GITHUB_TOKEN has github-actions[bot] the same way, and one the org's app
-// readied has fixdings[bot] as actor, and a release workflow's PR has fixdings-releaser[bot] as
+// workflow opened with GITHUB_TOKEN has github-actions[bot] the same way, Claude's PRs and the
+// fixer's pushes have fixdings[bot], and a release workflow's PR has fixdings-releaser[bot] as
 // author. The list stays explicit: `*` would admit any App that can
 // open a PR.
 test("the review admits Claude, Dependabot, GitHub Actions and the fixdings apps, and no other bot", () => {
   const bots = readWorkflow(".github/workflows/review.yml").match(/^ +allowed_bots: "([^"]*)"$/m)?.[1];
-  assert.deepEqual(bots?.split(",").sort(), ["claude[bot]", "dependabot[bot]", "fixdings-releaser[bot]", "fixdings[bot]", "github-actions[bot]"], `allowed_bots: ${bots}`);
+  assert.deepEqual(bots?.split(",").sort(), ["dependabot[bot]", "fixdings-releaser[bot]", "fixdings[bot]", "github-actions[bot]"], `allowed_bots: ${bots}`);
 });
 
 // The allowlist is a ceiling, and a tool the prompt asks for but cannot get is not an error:
@@ -1181,21 +1215,21 @@ test("the round step runs before the review and counts this PR's finished review
     const job = (id) => `**Claude finished @x's task** —— [View job](https://github.com/o/r/actions/runs/${id})`;
     const c = (login, ...lines) => ({ user: { login }, body: lines.join("\n") });
     const page1 = [
-      c("claude[bot]", job(1), "", "Round 1 of 3 · VERDICT: BLOCKING 2", "", "VERDICT: BLOCKING 2"), // finished: a round
-      c("claude[bot]", job(2), "", "Round 2 of 3 · Reviewing…"), // crashed or cancelled before its verdict: not a round
+      c("fixdings[bot]", job(1), "", "Round 1 of 3 · VERDICT: BLOCKING 2", "", "VERDICT: BLOCKING 2"), // finished: a round
+      c("fixdings[bot]", job(2), "", "Round 2 of 3 · Reviewing…"), // crashed or cancelled before its verdict: not a round
       c("someone", job(3), "", "Round 9 of 3 · VERDICT: CLEAN"), // a person quoting one: not the bot
-      c("claude[bot]", job(4), "", "```", "Round 2 of 3 · VERDICT: CLEAN", "```"), // fenced: not a status line
+      c("fixdings[bot]", job(4), "", "```", "Round 2 of 3 · VERDICT: CLEAN", "```"), // fenced: not a status line
     ];
     const page2 = [
-      c("claude[bot]", job(5), "", "Round 2 of 3 · VERDICT: CLEAN  \r", "", "VERDICT: CLEAN"), // finished, CRLF + trailing space: a round
-      c("claude[bot]", job(6), "", "Round 3 of 3 · VERDICT: CLEAN", "Round 3 of 3 · VERDICT: CLEAN"), // two status lines, refused by verify: not a round
-      c("claude[bot]", "Round 3 of 3 · VERDICT: CLEAN"), // no job link: not a tracking comment
-      c("claude[bot]", job(7), "", "Tag reply, no status line"), // claude.yml's comment: not a round
+      c("fixdings[bot]", job(5), "", "Round 2 of 3 · VERDICT: CLEAN  \r", "", "VERDICT: CLEAN"), // finished, CRLF + trailing space: a round
+      c("fixdings[bot]", job(6), "", "Round 3 of 3 · VERDICT: CLEAN", "Round 3 of 3 · VERDICT: CLEAN"), // two status lines, refused by verify: not a round
+      c("fixdings[bot]", "Round 3 of 3 · VERDICT: CLEAN"), // no job link: not a tracking comment
+      c("fixdings[bot]", job(7), "", "Tag reply, no status line"), // claude.yml's comment: not a round
       // Each fails verify UNREVIEWED, so its re-run is that round: not a round here either.
-      c("claude[bot]", job(8), "", "Round 3 of 3 · Reviewing…", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: CLEAN"), // kept Reviewing… line
-      c("claude[bot]", job(9), "", "Round 3 of 3 · VERDICT: CLEAN"), // no verdict line
-      c("claude[bot]", job(10), "", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: BLOCKING 1"), // status and verdict disagree
-      c("claude[bot]", job(11), "", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: CLEAN", "VERDICT: CLEAN"), // two verdict lines
+      c("fixdings[bot]", job(8), "", "Round 3 of 3 · Reviewing…", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: CLEAN"), // kept Reviewing… line
+      c("fixdings[bot]", job(9), "", "Round 3 of 3 · VERDICT: CLEAN"), // no verdict line
+      c("fixdings[bot]", job(10), "", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: BLOCKING 1"), // status and verdict disagree
+      c("fixdings[bot]", job(11), "", "Round 3 of 3 · VERDICT: CLEAN", "", "VERDICT: CLEAN", "VERDICT: CLEAN"), // two verdict lines
     ];
     writeFileSync(join(dir, "pages"), JSON.stringify(page1) + JSON.stringify(page2));
     writeFileSync(join(dir, "gh"), [
@@ -1278,8 +1312,11 @@ test("the gate admits a failed review run, still pinned to the review workflow (
     "workflow_run.pull_requests[0] != null"]) {
     assert.ok(cond.includes(pin), `the job if lost its pin: ${pin}`);
   }
-  assert.doesNotMatch(src, /^\s+actions: write/m,"the gate never re-runs a review — the user does (Req 2.10)");
-  assert.match(src, /^ {6}actions: read$/m, "`gh pr checks` reads each check's workflow run — without `actions: read` it fails (#366)");
+  assert.doesNotMatch(src, /^\s+(?:permission-)?actions: write/m, "the gate never re-runs a review — the user does (Req 2.10)");
+  assert.equal(mintPermissions(src).actions, "read", "`gh pr checks` reads each check's workflow run — without `actions: read` it fails (#366)");
+  assert.match(src, /^ {10}private-key: \$\{\{ secrets\.FIXDINGS_APPROVAL_APP_PRIVATE_KEY \}\}$/m,
+    "the gate acts as fixdings-approval, never as fixdings[bot], the author of Claude's PRs");
+  assert.doesNotMatch(src, /continue-on-error/, "the app is required: a failed mint stops the gate, it never falls back");
   assert.match(actionYml("auto-merge"), /RUN_CONCLUSION: \$\{\{ github\.event\.workflow_run\.conclusion \}\}/);
 });
 
@@ -1315,12 +1352,12 @@ test("the gate's decision over fixtures: order, staleness first, no label for a 
   }
   // A bot's PR (author_association NONE): trusted only in a private repo, and only the repo's own
   // bots — in a public repo anyone can write the issue or comment a bot acts on.
-  const claudePr = { author: "NONE", pr_author_login: "claude[bot]", pr_head_ref: "claude/issue-7-1", REPO_PRIVATE: "true" };
+  const claudePr = { author: "NONE", pr_author_login: "fixdings[bot]", pr_head_ref: "claude/issue-7-1", REPO_PRIVATE: "true" };
   assert.equal(run(claudePr), "merge", "Claude's PR in a private repo merges");
   assert.equal(run({ ...claudePr, REPO_PRIVATE: "false" }), "needs-human outsider", "a public repo keeps the stop");
   assert.equal(run({ ...claudePr, REPO_PRIVATE: "" }), "needs-human outsider", "an unknown visibility keeps the stop");
   assert.equal(run({ ...claudePr, pr_author_login: "someone" }), "needs-human outsider", "only a listed bot");
-  for (const login of ["github-actions[bot]", "claude[bot]", "dependabot[bot]", "fixdings[bot]", "fixdings-releaser[bot]"]) {
+  for (const login of ["github-actions[bot]", "fixdings[bot]", "dependabot[bot]", "fixdings-releaser[bot]"]) {
     const botPr = { author: "NONE", pr_author_login: login, pr_head_ref: "feature/x" };
     assert.equal(run({ ...botPr, REPO_PRIVATE: "true" }), "merge", `${login} is trusted in a private repo, from any branch`);
     for (const REPO_PRIVATE of ["false", ""]) {
@@ -1528,7 +1565,7 @@ test("the verify step pages the PR's comments from the attempt's start, as the g
   assert.doesNotMatch(script, /sort=created|direction=desc/, "the endpoint ignores them; they only suggest an order it never gives");
   const STARTED = "2026-10-06T10:00:00Z";
   const old = Array.from({ length: 150 }, (_, i) => ({ id: i + 1, user: { login: "someone" }, created_at: "2026-10-01T00:00:00Z", body: "hi" }));
-  const mine = { id: 500, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
+  const mine = { id: 500, user: { login: "fixdings[bot]" }, created_at: "2026-10-06T10:00:05Z",
     body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 2 of 3 · VERDICT: CLEAN\n\n### Review checklist\n- [x] read the diff\n\nVERDICT: CLEAN" };
   const fakeGh = [
     "#!/bin/sh",
@@ -1584,7 +1621,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     "repos/o/r/branches/group/foo": { protected: false },
     "repos/o/r/branches/release": { protected: true },
     [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: [
-      { id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
+      { id: 1, user: { login: "fixdings[bot]" }, created_at: "2026-10-06T10:00:05Z",
         body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nVERDICT: CLEAN" },
     ],
   };
@@ -1712,7 +1749,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     ({ id, state: "APPROVED", commit_id, user: { login }, body });
   const oldApprovals = { [REVIEWS]: [approval(11, "old"), approval(12, "abc"), approval(13, "old", "alice"), approval(14, "old", "github-actions[bot]", "LGTM")] };
   const blocking = { [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: [
-    { id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
+    { id: 1, user: { login: "fixdings[bot]" }, created_at: "2026-10-06T10:00:05Z",
       body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nVERDICT: BLOCKING 1" }] };
   const dismissedOf = (r) => r.dismissed.map((u) => u.replace(/^repos\/o\/r\/pulls\/7\/reviews\//, ""));
   for (const [what, opts] of [
@@ -1959,12 +1996,12 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   assert.doesNotMatch(clean.calls, /collaborators/, "a trusted association reads no permission");
   // The login and head ref come from the same PR read as the association, as its last columns.
   const claudePr = { "repos/o/r/pulls/7": { ...base["repos/o/r/pulls/7"], author_association: "NONE",
-    head: { sha: "abc", ref: "claude/issue-7-1" }, user: { login: "claude[bot]" } } };
+    head: { sha: "abc", ref: "claude/issue-7-1" }, user: { login: "fixdings[bot]" } } };
   const trusted = gate({ over: claudePr, repoPrivate: "true", headBranch: "claude/issue-7-1" });
   assert.ok(trusted.merged && !trusted.labels, `Claude's PR in a private repo merges:\n${trusted.log}`);
   // The gate files nothing, findings or not: followups.yml does, on the merge's `closed` event.
   const withLeftovers = { ...claudePr, [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: [
-    { id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
+    { id: 1, user: { login: "fixdings[bot]" }, created_at: "2026-10-06T10:00:05Z",
       body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 1 of 5 · VERDICT: CLEAN\n\n" +
         "- [non-blocking] (50) a nit\n\nVERDICT: CLEAN" },
   ] };
@@ -1976,7 +2013,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   // The other trusted bots merge in a private repo.
   const botPr = (login) => ({ ...withLeftovers, "repos/o/r/pulls/7": { ...base["repos/o/r/pulls/7"], author_association: "NONE",
     head: { sha: "abc", ref: "feature/x" }, user: { login } } });
-  for (const [login, gateBot] of [["dependabot[bot]", ""], ["github-actions[bot]", ""], ["fixdings[bot]", "fixdings[bot]"], ["fixdings-releaser[bot]", ""], ["claude[bot]", ""]]) {
+  for (const [login, gateBot] of [["dependabot[bot]", ""], ["github-actions[bot]", ""], ["fixdings-approval[bot]", "fixdings-approval[bot]"], ["fixdings-releaser[bot]", ""], ["fixdings[bot]", ""]]) {
     const r = gate({ over: botPr(login), repoPrivate: "true", headBranch: "feature/x", gateBot });
     assert.ok(r.merged && !r.labels, `${login}'s PR in a private repo merges:\n${r.log}`);
   }
@@ -1997,7 +2034,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   // this exact URL, so putting it back fails here.
   const RUNS = "repos/o/r/actions/workflows/claude-code-review.yml/runs?event=pull_request&branch=feat%26x&per_page=100";
   const COMMENTS = `repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`;
-  const review = (findings) => ({ id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-06T10:00:05Z",
+  const review = (findings) => ({ id: 1, user: { login: "fixdings[bot]" }, created_at: "2026-10-06T10:00:05Z",
     html_url: "https://github.com/o/r/pull/7#issuecomment-1",
     body: `Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nRound 2 of 3 · VERDICT: BLOCKING 1\n\n${findings}\n\nVERDICT: BLOCKING 1` });
   const COMMITS = "repos/o/r/pulls/7/commits?per_page=100";
@@ -2266,9 +2303,9 @@ test("the fix workflow refreshes the PR body from Claude's file, and only from i
 // A workflow edited on a PR branch runs with the repo's secrets on the next push, so only the run
 // a person starts (claude.yml) may write one; the unattended fixer hands the diff back instead.
 test("only claude.yml asks for workflows: write; the fixer hands a workflow change to a person", () => {
-  const perms = (src) => src.match(/additional_permissions: \|\n((?: {12}[\w-]+:[^\n]*\n)+)/)?.[1] ?? "";
-  assert.match(perms(readWorkflow(TAG_WORKFLOW)), /^ +workflows: write$/m, `${TAG_WORKFLOW}: no workflows: write`);
+  assert.equal(mintPermissions(readWorkflow(TAG_WORKFLOW)).workflows, "write", `${TAG_WORKFLOW}: no workflows: write`);
   const fix = readWorkflow(FIX_WORKFLOW);
+  assert.equal(mintPermissions(fix).workflows, undefined, "the unattended fixer must not write workflows");
   assert.doesNotMatch(fix, /workflows: write/, "the unattended fixer must not write workflows");
 
   const handoff = fixBlocks()[2];
@@ -2360,7 +2397,7 @@ test("the fix workflow's round step end to end against a fake gh", () => {
     "    esac ;;",
     "esac",
   ].join("\n");
-  const run = ({ author = "claude[bot]", state = "open", head = "abc", status }) => {
+  const run = ({ author = "fixdings[bot]", state = "open", head = "abc", status }) => {
     const dir = mkdtempSync(join(tmpdir(), "fix-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -2369,7 +2406,7 @@ test("the fix workflow's round step end to end against a fake gh", () => {
       const body = `Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\n${status}\n\n` +
         "```\nRound 1 of 3 · VERDICT: CLEAN\n```\n\n- [x] review\n\nVERDICT: x";
       writeFileSync(join(dir, "comments"), JSON.stringify([
-        { id: 1, user: { login: "claude[bot]" }, created_at: "2026-10-12T10:00:05Z", html_url: "https://x/c1", body },
+        { id: 1, user: { login: "fixdings[bot]" }, created_at: "2026-10-12T10:00:05Z", html_url: "https://x/c1", body },
       ]));
       const out = join(dir, "out");
       writeFileSync(out, "");

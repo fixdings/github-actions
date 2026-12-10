@@ -11,22 +11,44 @@ on:
         description: The caller's `vars.CLAUDE_CODE_REVIEW_ROUND_BUDGET`; empty means 3.
         type: string
         default: ""
+      app-client-id:
+        description: The caller's `vars.FIXDINGS_APP_CLIENT_ID`, the fixdings app Claude acts as.
+        type: string
+        required: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      FIXDINGS_APP_PRIVATE_KEY:
         required: true
 
 jobs:
   review:
     runs-on: ubuntu-latest
     permissions:
-      # github.token only (checkout, the verify step, the github_ci MCP server). It does
-      # NOT bound Claude — see additional_permissions below and .claude/rules/claude-code-action.md.
+      # github.token only (the checkouts, the github_ci MCP server and the verify step's reads).
+      # It does NOT bound Claude: Claude and the other actions act with the fixdings app token.
       contents: read
-      pull-requests: write
-      issues: read
-      id-token: write
       actions: read
+      issues: read
+      pull-requests: read
     steps:
+      # The token the actions and Claude act with, and the only scopes Claude has: the job
+      # `permissions:` above do not bound it. `contents: read` is the ONLY way to stop a reviewer
+      # committing. Comments still post — issues/PRs stay write. Checks and statuses serve
+      # `gh pr checks`.
+      - name: Mint the fixdings app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: read
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -72,11 +94,13 @@ jobs:
       - name: Note sensitive paths this PR edits
         if: ${{ !cancelled() }}
         uses: ./.fixdings-actions/actions/review-sensitive-paths
+        with:
+          token: ${{ steps.app.outputs.token }}
 
       # The status line the prompt asks for (`Round <n> of <budget> · VERDICT: …`, spec 20 Req
       # 1.5) needs two numbers the reviewer cannot get for itself: `gh run list` is not in its
       # --allowedTools, and the budget is a repo variable it never sees. So they are computed
-      # HERE, with github.token (which holds `actions: read`), and handed to the prompt as step
+      # HERE, with the app token (which holds `actions: read`), and handed to the prompt as step
       # outputs. Its NUMBERS are informational: no merge decision reads them, and `watch-pr`
       # keeps its own effective budget. Its PRESENCE is not: the verify step fails a
       # round whose comment lacks this exact line, since watch-pr reads the round from it.
@@ -85,21 +109,24 @@ jobs:
         uses: ./.fixdings-actions/actions/review-round
         with:
           budget: ${{ inputs.round-budget }}
+          token: ${{ steps.app.outputs.token }}
 
       - name: Run Claude Code Review
         id: review
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app.outputs.token }}
           # dependabot[bot] is both the actor and the author of a Dependabot PR, and the action
           # refuses any bot not listed here ("Workflow initiated by non-human actor"). A listed
           # bot counts as an author without write access (docs/security.md), so the action
           # denies it the commands that run repo code — `node tests/*` included. Never `*`.
           # github-actions[bot] is the author of a PR a workflow opened with GITHUB_TOKEN;
-          # fixdings[bot], the org's app, is the actor when it readies a PR or acts for the repo;
+          # fixdings[bot] is Claude: the author of a PR an @claude run opened, and the actor of
+          # the fixer's push that starts the next round;
           # fixdings-releaser[bot] is the author of a release workflow's PR (a PR opened with
           # GITHUB_TOKEN gets `action_required` runs, so release workflows open it as this app).
-          allowed_bots: "claude[bot],dependabot[bot],fixdings-releaser[bot],fixdings[bot],github-actions[bot]"
+          allowed_bots: "dependabot[bot],fixdings-releaser[bot],fixdings[bot],github-actions[bot]"
           # KEEP use_commit_signing: true. It is not about HOW a commit is made — it is what
           # keeps the git write tools OUT of this reviewer. `src/modes/tag/index.ts:148` adds
           # `Bash(git add:*)`, `Bash(git commit:*)`, `Bash(git rm:*)` and the push wrapper to the
@@ -364,7 +391,7 @@ jobs:
             to work; it hands you `mcp__github_file_ops__commit_files` and
             `mcp__github_file_ops__delete_files` and tells you to push with them; and the review
             `gh` looks like a way to leave one. None of it lands: both file_ops
-            tools write through the contents API and `additional_permissions` pins
+            tools write through the contents API and your token was minted with
             `contents: read`, so the call 403s after you have spent the turns reaching it, and
             no inline-comment tool is granted at all. Never edit, never call either file_ops
             tool, never offer to apply a fix, never end a round awaiting permission to.
@@ -373,12 +400,10 @@ jobs:
             checklist unfinished and the round is reported UNREVIEWED. Run 34423995620 on
             PR #93 was lost exactly that way, to "I will wait for the background review agents
             to complete" after 8 of 90 turns.
-          # Scopes of CLAUDE's token: merged over DEFAULT_PERMISSIONS (all write), so a key
-          # here lowers it. The ONLY way to stop a reviewer committing. actions: read also
-          # unlocks mcp__github_ci__*. Comments still post — issues/PRs stay write.
+          # Scopes nothing: with `github_token` set there is no OIDC exchange, and the mint step
+          # above sets the token's scopes. `actions: read` here unlocks mcp__github_ci__*.
           additional_permissions: |
             actions: read
-            contents: read
           # NO `Bash(gh pr comment:*)`. It creates a SECOND comment, which is exactly what the
           # prompt forbids — the verify step reads the tracking comment, so a review posted
           # anywhere else leaves that checklist unfinished and fails the round. It was here for
@@ -450,6 +475,10 @@ jobs:
           execution-file: ${{ steps.review.outputs.execution_file }}
           round-n: ${{ steps.round.outputs.n }}
           round-budget: ${{ steps.round.outputs.budget }}
+          # github.token, not the app token: the app token lives one hour and a review can run
+          # longer, and minting a fresh one would hand the private key to a step after the PR's
+          # own code ran (it can write $GITHUB_ENV, e.g. NODE_OPTIONS). This step only reads.
+          token: ${{ github.token }}
 
       # An unreviewed round says WHAT happened, never WHY. When Claude actually
       # ran, the action saves its whole transcript ("Log saved to …") and points

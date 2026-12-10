@@ -12,20 +12,37 @@ name: Claude Review Follow-ups
 # no workflow, so a PR merged that way files nothing: the gate merges with its app token.
 on:
   workflow_call:
+    inputs:
+      app-client-id:
+        description: The caller's `vars.FIXDINGS_APP_CLIENT_ID`, the fixdings app the issue is filed as.
+        type: string
+        required: true
+    secrets:
+      FIXDINGS_APP_PRIVATE_KEY:
+        required: true
 
 jobs:
   file:
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # `actions: read`: the review's runs. `issues: write`: the issue. `pull-requests: write`:
-    # the link on the PR.
+    # github.token only checks this workflow's actions out; the step acts with the app token.
     permissions:
-      actions: read
       contents: read
-      issues: write
-      pull-requests: write
     steps:
+      # `actions: read`: the review's runs. `issues: write`: the issue. `pull-requests: write`:
+      # the link on the PR.
+      - name: Mint the fixdings app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+
       # This repo's actions/ at the commit of THIS workflow file, as every reusable workflow here.
       - name: Check out this workflow's actions
         uses: actions/checkout@v7
@@ -39,3 +56,5 @@ jobs:
 
       - name: File the review's follow-ups
         uses: ./.fixdings-actions/actions/followups
+        with:
+          token: ${{ steps.app.outputs.token }}

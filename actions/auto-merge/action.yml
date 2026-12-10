@@ -5,11 +5,11 @@ inputs:
     description: The caller's `vars.REVIEW_SENSITIVE_PATHS`; empty means the built-in list.
     default: ""
   token:
-    description: The token the gate reads, approves and merges with. Defaults to GITHUB_TOKEN.
-    default: ${{ github.token }}
+    description: The fixdings-approval app token the gate reads, approves and merges with.
+    required: true
   gate-bot:
-    description: The login `token` acts as, when it is not GITHUB_TOKEN (a GitHub App's `<slug>[bot]`).
-    default: ""
+    description: The login `token` acts as, the fixdings-approval app's `<slug>[bot]`.
+    required: true
 runs:
   using: composite
   steps:

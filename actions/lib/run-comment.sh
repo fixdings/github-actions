@@ -21,8 +21,9 @@
 # citing attempt 1's unchecked boxes). The bodies cannot settle it: the job link stops at the run.
 # So the boundary is GitHub's own `run_started_at`, which resets on re-run where `created_at` keeps
 # the original — any comment older than it belongs to an earlier attempt.
-# The login claude-code-action posts and opens PRs as.
-CLAUDE_BOT='claude[bot]'
+# The login claude-code-action posts and opens PRs as: the fixdings app, whose token the Claude
+# workflows hand it as `github_token`.
+CLAUDE_BOT='fixdings[bot]'
 
 run_comment() {
   local comments

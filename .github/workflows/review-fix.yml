@@ -2,7 +2,7 @@ name: Claude Review Fix
 
 # Fixes the [blocking] findings of a review round, then lets the next round judge the fix — but
 # ONLY on a PR Claude opened itself (claude.yml's `gh pr create` from an issue): author
-# `claude[bot]`, head on a `claude/` branch. A person's PR is never touched here, even one Claude
+# `fixdings[bot]`, head on a `claude/` branch. A person's PR is never touched here, even one Claude
 # committed to on request; its author answers its review. The loop ends on CLEAN, or when the
 # round reaches the budget (`CLAUDE_CODE_REVIEW_ROUND_BUDGET`, else 3 — the numbers are read from
 # the review's own `Round <n> of <budget> · VERDICT: …` line, so this file and the review can
@@ -23,8 +23,15 @@ name: Claude Review Fix
 # is the review run that finished.
 on:
   workflow_call:
+    inputs:
+      app-client-id:
+        description: The caller's `vars.FIXDINGS_APP_CLIENT_ID`, the fixdings app Claude acts as.
+        type: string
+        required: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      FIXDINGS_APP_PRIVATE_KEY:
         required: true
 
 jobs:
@@ -41,15 +48,35 @@ jobs:
       github.event.workflow_run.pull_requests[0] != null &&
       startsWith(github.event.workflow_run.head_branch, 'claude/')
     runs-on: ubuntu-latest
+    # At most the one-hour life of the app token below, so no step outlives it.
     timeout-minutes: 60
-    # github.token only (the round step's reads, the needs-human label and comment). It does NOT
-    # bound Claude: the action mints its own App token, and the commit goes through that.
+    # github.token only checks out. The steps and Claude act with the fixdings app token below.
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
-      id-token: write
     steps:
+      # The token the steps and Claude act with, and the only scopes Claude has. No
+      # `workflows`: a workflow edited on a PR branch runs with this repo's secrets on the next
+      # push, so only a run a person started (claude.yml) may write one.
+      - name: Mint the fixdings app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      # The action commits as `bot_name` with `bot_id`, which default to claude[bot]'s; a commit
+      # pushed with another app's token under that identity is refused (docs/faq.md).
+      - name: Look up the app's bot user
+        id: bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: echo "id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
+
       # This repo's actions/ at the commit of THIS workflow file. `job.workflow_*` names the called
       # workflow where `github.*` names the caller, so the scripts are always the ones this file
       # shipped with — never `@v2`, which floats, nor the caller's checkout. Sparse, non-cone, so
@@ -69,6 +96,8 @@ jobs:
       - name: Read the review round
         id: round
         uses: ./.fixdings-actions/actions/review-fix-round
+        with:
+          token: ${{ steps.app.outputs.token }}
 
       - name: Checkout the PR head
         if: steps.round.outputs.fix == 'yes'
@@ -107,10 +136,13 @@ jobs:
           CLAUDE_BRANCH: ${{ github.event.workflow_run.head_branch }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # The review this answers was started by claude[bot]'s own push from round 2 on, and
+          github_token: ${{ steps.app.outputs.token }}
+          bot_id: ${{ steps.bot.outputs.id }}
+          bot_name: ${{ steps.app.outputs.app-slug }}[bot]
+          # The review this answers was started by fixdings[bot]'s own push from round 2 on, and
           # agent mode refuses a bot actor not on this list (src/github/validation/actor.ts).
-          allowed_bots: "claude[bot]"
-          # Commits through mcp__github_file_ops__commit_files, signed by GitHub, with the App
+          allowed_bots: "fixdings[bot]"
+          # Commits through mcp__github_file_ops__commit_files, signed by GitHub, with the app
           # token — so the push starts the next review round, which a GITHUB_TOKEN push would not.
           use_commit_signing: true
           prompt: |
@@ -156,13 +188,13 @@ jobs:
 
       # A fix can make the PR body untrue (#471's walk: a fix that reverted the change left "Adds …"
       # and `Closes #483` in place, and the next round flagged it). Claude writes the new body to a
-      # file and this step applies it with github.token, so Claude's allowlist gets no `gh pr edit`,
+      # file and this step applies it with the app token, so Claude's allowlist gets no `gh pr edit`,
       # which would also reach labels, base branch and state. Before the hand-off below, so a
       # needs-human comment never sits under a stale description.
       - name: Refresh the PR body
         if: ${{ !cancelled() && steps.round.outputs.fix == 'yes' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.workflow_run.pull_requests[0].number }}
           BODY_FILE: claude-review-fix-body.md
@@ -201,3 +233,4 @@ jobs:
         uses: ./.fixdings-actions/actions/review-fix-handoff
         with:
           round: ${{ steps.round.outputs.n }}
+          token: ${{ steps.app.outputs.token }}

@@ -132,7 +132,12 @@ test("the release workflow tests, then tags main, moves the major under a lease 
   // The gate merges with the app token, which starts a push run like a person's merge.
   assert.doesNotMatch(src, /workflow_run/, "a gate merge releases through its push");
   assert.match(src, /^ {2}workflow_dispatch:$/m, "a release can be re-run by hand");
-  assert.match(src, /^permissions:\n {2}contents: write\n\n/m, "tags and releases, nothing more");
+  assert.match(src, /^permissions:\n {2}contents: read\n\n/m, "github.token only checks out");
+  // The tags and the release go out as fixdings-releaser, so what they trigger needs no approval.
+  assert.match(src, /^ {10}client-id: \$\{\{ vars\.FIXDINGS_RELEASER_APP_CLIENT_ID \}\}\n {10}private-key: \$\{\{ secrets\.FIXDINGS_RELEASER_APP_PRIVATE_KEY \}\}\n {10}permission-contents: write\n/m,
+    "tags and releases as the releaser app, nothing more");
+  assert.match(src, /^ {10}token: \$\{\{ steps\.app\.outputs\.token \}\}$/m, "the tag push uses the app token");
+  assert.match(src, /^ {10}GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \}\}$/m, "the release is created with the app token");
   assert.match(src, /cancel-in-progress: false/, "a release run is never cancelled mid-push");
   assert.match(src, /fetch-depth: 0/, "the bump reads every message since the last tag");
   assert.ok(src.indexOf("run: npm test") !== -1 && src.indexOf("run: npm test") < src.indexOf("run: bash scripts/release-version.sh"),

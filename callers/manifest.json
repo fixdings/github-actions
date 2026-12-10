@@ -1,48 +1,48 @@
 {
   "description": "The caller workflows a repo installs, fetched by an installer from the floating major tag the callers pin. `source` is the file's path in this repo; it is installed as .github/workflows/<its file name>, unchanged. Each caller's `uses:` names a reusable workflow of this repo at that tag. All of them live in callers/, so this repo runs none of them.",
-  "secrets": ["CLAUDE_CODE_OAUTH_TOKEN", "FIXDINGS_APP_PRIVATE_KEY"],
+  "secrets": ["CLAUDE_CODE_OAUTH_TOKEN", "FIXDINGS_APP_PRIVATE_KEY", "FIXDINGS_APPROVAL_APP_PRIVATE_KEY"],
   "callers": [
     {
       "source": "callers/claude.yml",
       "group": "claude",
-      "summary": "Runs Claude when a comment says @claude.",
-      "vars": [],
-      "secrets": ["CLAUDE_CODE_OAUTH_TOKEN"]
+      "summary": "Runs Claude when a comment says @claude, as the fixdings app.",
+      "vars": ["FIXDINGS_APP_CLIENT_ID"],
+      "secrets": ["CLAUDE_CODE_OAUTH_TOKEN", "FIXDINGS_APP_PRIVATE_KEY"]
     },
     {
       "source": "callers/claude-code-review.yml",
       "group": "claude",
-      "summary": "Reviews every PR; keep this file's name and path, the other callers match the review run by both.",
-      "vars": ["CLAUDE_CODE_REVIEW_ROUND_BUDGET"],
-      "secrets": ["CLAUDE_CODE_OAUTH_TOKEN"]
+      "summary": "Reviews every PR as the fixdings app; keep this file's name and path, the other callers match the review run by both.",
+      "vars": ["CLAUDE_CODE_REVIEW_ROUND_BUDGET", "FIXDINGS_APP_CLIENT_ID"],
+      "secrets": ["CLAUDE_CODE_OAUTH_TOKEN", "FIXDINGS_APP_PRIVATE_KEY"]
     },
     {
       "source": "callers/claude-review-fix.yml",
       "group": "claude",
-      "summary": "Fixes a blocking review round on a PR Claude opened.",
-      "vars": [],
-      "secrets": ["CLAUDE_CODE_OAUTH_TOKEN"]
+      "summary": "Fixes a blocking review round on a PR Claude opened, as the fixdings app.",
+      "vars": ["FIXDINGS_APP_CLIENT_ID"],
+      "secrets": ["CLAUDE_CODE_OAUTH_TOKEN", "FIXDINGS_APP_PRIVATE_KEY"]
     },
     {
       "source": "callers/claude-review-followups.yml",
       "group": "claude",
-      "summary": "Files the findings a merged PR's last review left open as one issue, linked on the PR.",
-      "vars": [],
-      "secrets": []
+      "summary": "Files the findings a merged PR's last review left open as one issue, linked on the PR, as the fixdings app.",
+      "vars": ["FIXDINGS_APP_CLIENT_ID"],
+      "secrets": ["FIXDINGS_APP_PRIVATE_KEY"]
     },
     {
       "source": "callers/claude-auto-merge.yml",
       "group": "auto-merge",
-      "summary": "Merges a PR whose review is CLEAN, or labels it needs-human. Opt-in: needs squash merging, and either 0 required approvals, a GitHub App the gate acts as (FIXDINGS_APP_CLIENT_ID + FIXDINGS_APP_PRIVATE_KEY, optional), or the Actions setting that lets GitHub Actions approve pull requests (the gate approves before it merges).",
-      "vars": ["REVIEW_SENSITIVE_PATHS", "FIXDINGS_APP_CLIENT_ID"],
-      "secrets": ["FIXDINGS_APP_PRIVATE_KEY"]
+      "summary": "Merges a PR whose review is CLEAN, or labels it needs-human, as the fixdings-approval app (a different identity from fixdings[bot], which authors Claude's PRs). Opt-in: needs squash merging; the gate approves before it merges.",
+      "vars": ["REVIEW_SENSITIVE_PATHS", "FIXDINGS_APPROVAL_APP_CLIENT_ID"],
+      "secrets": ["FIXDINGS_APPROVAL_APP_PRIVATE_KEY"]
     },
     {
       "source": "callers/dependabot-ci-failures.yml",
       "group": "dependabot",
-      "summary": "Files a failed run on an open Dependabot PR as one issue, and adds Closes #<issue> to the PR's body so its merge closes it.",
-      "vars": [],
-      "secrets": []
+      "summary": "Files a failed run on an open Dependabot PR as one issue, and adds Closes #<issue> to the PR's body so its merge closes it, as the fixdings app.",
+      "vars": ["FIXDINGS_APP_CLIENT_ID"],
+      "secrets": ["FIXDINGS_APP_PRIVATE_KEY"]
     }
   ]
 }

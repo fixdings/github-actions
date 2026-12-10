@@ -4,12 +4,15 @@ inputs:
   round:
     description: The round step's `n`.
     required: true
+  token:
+    description: The fixdings app token the step reads and writes with.
+    required: true
 runs:
   using: composite
   steps:
     - shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
         PR: ${{ github.event.workflow_run.pull_requests[0].number }}
         HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

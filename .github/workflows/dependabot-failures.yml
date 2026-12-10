@@ -17,6 +17,14 @@ name: Dependabot CI Failures
 # PR's author.
 on:
   workflow_call:
+    inputs:
+      app-client-id:
+        description: The caller's `vars.FIXDINGS_APP_CLIENT_ID`, the fixdings app the issue is filed as.
+        type: string
+        required: true
+    secrets:
+      FIXDINGS_APP_PRIVATE_KEY:
+        required: true
 
 jobs:
   file:
@@ -25,14 +33,24 @@ jobs:
       !startsWith(github.event.workflow_run.path, '.github/workflows/claude')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # `actions: read`: the run's jobs. `issues: write`: the issue. `pull-requests: write`: the
-    # `Closes` line in the PR's body.
+    # github.token only checks this workflow's actions out; the step acts with the app token.
     permissions:
-      actions: read
       contents: read
-      issues: write
-      pull-requests: write
     steps:
+      # `actions: read`: the run's jobs. `issues: write`: the issue. `pull-requests: write`: the
+      # `Closes` line in the PR's body. A run Dependabot started reads Dependabot secrets only,
+      # so the key must be a Dependabot secret too.
+      - name: Mint the fixdings app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+
       # This repo's actions/ at the commit of THIS workflow file, as every reusable workflow here.
       - name: Check out this workflow's actions
         uses: actions/checkout@v7
@@ -46,3 +64,5 @@ jobs:
 
       - name: File the failure
         uses: ./.fixdings-actions/actions/dependabot-failure
+        with:
+          token: ${{ steps.app.outputs.token }}

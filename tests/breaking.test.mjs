@@ -23,13 +23,13 @@ const input = (name, attrs = "        type: string\n") => `      ${name}:\n${att
 
 test("the interface is read from this repo's own workflows", () => {
   const review = workflowInterface(repoFile(".github/workflows/review.yml"));
-  assert.deepEqual(review.inputs, { "round-budget": { required: false, type: "string" } });
-  assert.deepEqual(review.secrets, { CLAUDE_CODE_OAUTH_TOKEN: { required: true, type: "" } });
-  for (const f of ["tag.yml", "review.yml", "review-fix.yml", "auto-merge.yml"]) {
+  assert.deepEqual(review.inputs, { "round-budget": { required: false, type: "string" }, "app-client-id": { required: true, type: "string" } });
+  assert.deepEqual(review.secrets, { CLAUDE_CODE_OAUTH_TOKEN: { required: true, type: "" }, FIXDINGS_APP_PRIVATE_KEY: { required: true, type: "" } });
+  for (const f of ["tag.yml", "review.yml", "review-fix.yml", "auto-merge.yml", "followups.yml", "dependabot-failures.yml"]) {
     assert.deepEqual(workflowInterface(repoFile(`.github/workflows/${f}`)).unread, [], `${f}: every block is one the check reads`);
   }
   assert.equal(review.permissions["actions"], "read");
-  assert.equal(review.permissions["id-token"], "write");
+  assert.equal(review.permissions["pull-requests"], "read");
   assert.equal(review.permissions["contents"], "read", "a comment between entries is skipped");
 });
 
