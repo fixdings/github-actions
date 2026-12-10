@@ -32,23 +32,6 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      # The token the actions and Claude act with, and the only scopes Claude has: the job
-      # `permissions:` above do not bound it. `contents: read` is the ONLY way to stop a reviewer
-      # committing. Comments still post — issues/PRs stay write. Checks and statuses serve
-      # `gh pr checks`.
-      - name: Mint the fixdings app token
-        id: app
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ inputs.app-client-id }}
-          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
-          permission-actions: read
-          permission-checks: read
-          permission-contents: read
-          permission-issues: write
-          permission-pull-requests: write
-          permission-statuses: read
-
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -83,6 +66,25 @@ jobs:
       # Out of the PR's own tree: Grep and Glob honour the exclude, and `git status` stays the PR's.
       - name: Keep the actions checkout out of the PR's tree
         run: echo "/.fixdings-actions/" >> .git/info/exclude
+
+      # The token the actions and Claude act with, and the only scopes Claude has: the job
+      # `permissions:` above do not bound it. `contents: read` is the ONLY way to stop a reviewer
+      # committing. Comments still post — issues/PRs stay write. Checks and statuses serve
+      # `gh pr checks`. Minted by actions/app-token, not create-github-app-token, whose post step
+      # would hand the key to a Node process after the review ran the PR's own tests.
+      - name: Mint the fixdings app token
+        id: app
+        uses: ./.fixdings-actions/actions/app-token
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permissions: |
+            actions: read
+            checks: read
+            contents: read
+            issues: write
+            pull_requests: write
+            statuses: read
 
       # The action REPLACES eight config paths with the base branch's versions before Claude
       # starts (restoreConfigFromBase — "PR head is untrusted"): a PR that ADDS one has it
@@ -494,6 +496,14 @@ jobs:
         uses: ./.fixdings-actions/actions/review-transcript
         with:
           execution-file: ${{ steps.review.outputs.execution_file }}
+
+      # The app token dies with the job, not an hour later. actions/app-token has no post step to
+      # do it, and this step gets the token only — which Claude held anyway — never the key.
+      - name: Revoke the app token
+        if: ${{ always() && steps.app.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh api -X DELETE installation/token || echo "::warning::Could not revoke the app token; it expires within the hour."
 
       # The run's conclusion is the verdict: green on CLEAN, red on BLOCKING, so a required check
       # holds a blocked PR. Last, so a red run from here dumps no transcript (the step above runs

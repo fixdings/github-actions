@@ -85,7 +85,8 @@ test("the title rule is the one the release bumps a major on", () => {
 
 // The script end to end: a repo whose release tag holds one workflow, then a change on top.
 test("the check fails a breaking change under a patch title, and only that", () => {
-  const run = (after, title) => {
+  // `merged`: the subject of a commit already on main since the tag, carrying the change.
+  const run = (after, title, merged) => {
     const dir = mkdtempSync(join(tmpdir(), "breaking-"));
     const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
       GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
@@ -99,6 +100,10 @@ test("the check fails a breaking change under a patch title, and only that", () 
       git("tag", "-a", "v1.0.0", "-m", "v1.0.0");
       if (after === null) rmSync(join(dir, ".github/workflows/a.yml"));
       else writeFileSync(join(dir, ".github/workflows/a.yml"), after);
+      if (merged) {
+        git("add", "-A");
+        git("commit", "-q", "-m", merged);
+      }
       const r = spawnSync("node", [join(REPO_DIR, "scripts/breaking-changes.mjs")], {
         cwd: dir, env: title === undefined ? env : { ...env, PR_TITLE: title }, encoding: "utf8" });
       return { status: r.status, log: r.stdout + r.stderr };
@@ -116,6 +121,12 @@ test("the check fails a breaking change under a patch title, and only that", () 
   assert.equal(run(null, "chore: drop it").status, 1, "a removed workflow under a patch title fails");
   assert.equal(run(wf(), "fix: nothing").status, 0, "an unchanged interface passes any title");
   assert.equal(run(widened, undefined).status, 0, "run by hand, it only lists");
+  // A `!` merged since the tag already releases the next major over every later subject, so a
+  // PR after it is not asked for a second `!` for breaks that major carries.
+  const covered = run(widened, "fix: later", "feat!: needs write now");
+  assert.equal(covered.status, 0, covered.log);
+  assert.match(covered.log, /a `!` merged since it marks it/);
+  assert.equal(run(widened, "fix: later", "fix: needs write now").status, 1, "an unmarked merged break still fails");
 });
 
 // A `!` title releases the next major, so the callers in callers/ must move to it in the same PR;
@@ -146,17 +157,18 @@ test("the check holds the callers' pin to the major the PR releases", () => {
     assert.match(behind.log, /callers\/c\.yml pins @v1/);
     assert.equal(run("v2", "feat!: x").status, 0, "a `!` that moves the pins passes");
     assert.equal(run("v2", "fix: x").status, 1, "a pin ahead of the release calls a tag that never comes");
+    // Both checks report before the exit: a wrong pin does not hide a broken interface.
+    writeFileSync(join(dir, ".github/workflows/a.yml"), wf({ perms: "      contents: write\n" }));
+    const both = run("v2", "fix: x");
+    assert.equal(both.status, 1, both.log);
+    assert.match(both.log, /must pin @v1[\s\S]*::error::This PR breaks callers/, `both problems reported:\n${both.log}`);
+    writeFileSync(join(dir, ".github/workflows/a.yml"), wf());
     // A `!` merged since the tag but not released yet: release-version.sh bumps once over every
     // subject, so a later PR of any title releases v2 too, and a second `!` does not make it v3.
     git("commit", "-q", "--allow-empty", "-m", "feat!: merged, not released");
     assert.equal(run("v2", "fix: x").status, 0, "the pending major is the one a later patch releases");
     assert.equal(run("v1", "fix: x").status, 1, "pins left behind a pending major fail");
     assert.equal(run("v2", "feat!: again").status, 0, "a second `!` before the release bumps nothing more");
-    // Both checks report before the exit: a wrong pin does not hide a broken interface.
-    writeFileSync(join(dir, ".github/workflows/a.yml"), wf({ perms: "      contents: write\n" }));
-    const both = run("v1", "fix: x");
-    assert.equal(both.status, 1, both.log);
-    assert.match(both.log, /must pin @v2[\s\S]*::error::This PR breaks callers/, `both problems reported:\n${both.log}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
