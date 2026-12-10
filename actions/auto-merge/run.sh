@@ -296,7 +296,18 @@ case "$decision" in
     needs_human needs-human "the author is not an owner, member or collaborator, and has no write access" "The verdict was written by a model that read an outside author's diff, so it does not merge on its own."
     exit 0 ;;
   "needs-human sensitive")
-    needs_human needs-human "it changes sensitive paths" "$(printf '```\n%s\n```' "$hits")"
+    # Say why nothing was approved: without it this comment reads like the clean case's,
+    # though the review may have failed and never looked at the change.
+    if [ "$RUN_CONCLUSION" != success ] && ! case "$verdicts" in "VERDICT: BLOCKING "*) true ;; *) false ;; esac; then
+      why="The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link)."
+    elif [ "$(printf '%s' "$verdicts" | grep -c . || true)" -ne 1 ]; then
+      why="The review left no single verdict, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link)."
+    elif [ "${changes:-0}" != 0 ]; then
+      why="A reviewer requested changes, so the gate approved nothing."
+    else
+      why="The review is not clean, so the gate approved nothing."
+    fi
+    needs_human needs-human "it changes sensitive paths" "$(printf '%s\n\n```\n%s\n```' "$why" "$hits")"
     exit 0 ;;
   "needs-human sensitive-approve")
     # Approved from the clean verdict alone (no wait on checks): a person merges it.
