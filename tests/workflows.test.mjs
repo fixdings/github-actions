@@ -1845,6 +1845,10 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   const awayFailed = gate({ conclusion: "failure", over: files([{ filename: ".claude/rules/x.md", status: "modified" }]) });
   assert.deepEqual(awayFailed.approved, [], "a failed review of a sensitive change approves nothing");
   assert.match(awayFailed.comment, /^\*\*Not merged: needs-human — it changes sensitive paths/);
+  // ...and says so: without the line it reads like the approved case.
+  assert.match(awayFailed.comment, /The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first \(https:\/\/github\.com\/o\/r\/actions\/runs\/\d+\)/);
+  const awayBlocked = gate({ conclusion: "failure", over: { ...blocking, ...files([{ filename: ".claude/rules/x.md", status: "modified" }]) } });
+  assert.match(awayBlocked.comment, /The review is not clean, so the gate approved nothing\./);
   // pulls/files caps at 3000: a short list fails safe.
   const capped = gate({ over: { "repos/o/r/pulls/7": { ...base["repos/o/r/pulls/7"], changed_files: 3400 } } });
   assert.match(capped.comment, /^\*\*Not merged: needs-human — too many files to check/);
