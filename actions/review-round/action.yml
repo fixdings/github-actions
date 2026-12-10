@@ -4,6 +4,9 @@ inputs:
   budget:
     description: The caller's `vars.CLAUDE_CODE_REVIEW_ROUND_BUDGET`; empty means 3.
     default: ""
+  token:
+    description: The fixdings app token the step reads with.
+    required: true
 outputs:
   n:
     description: This round's number.
@@ -17,7 +20,7 @@ runs:
     - id: run
       shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ inputs.token }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         BUDGET: ${{ inputs.budget }}

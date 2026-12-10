@@ -4,10 +4,12 @@
 ## pin (`v1`, `v2`) to it and publishes a GitHub Release whose notes list the PRs merged since
 ## the previous version. This repo's only; nothing calls it.
 ##
-## Only a push to main releases: the auto-merge gate merges with the fixdings app's token, and
-## a merge made with an app token starts a `push` run like a person's merge. Should the gate
-## fall back to GITHUB_TOKEN (a failed mint), its merge starts no run, and the next push or
-## `workflow_dispatch` releases it.
+## Only a push to main releases: the auto-merge gate merges with the fixdings-approval app's
+## token, and a merge made with an app token starts a `push` run like a person's merge.
+##
+## The tags and the release are made as the fixdings-releaser app (vars.FIXDINGS_RELEASER_APP_CLIENT_ID,
+## secrets.FIXDINGS_RELEASER_APP_PRIVATE_KEY), so anything they trigger runs without approval,
+## as a GITHUB_TOKEN push would not.
 name: Release
 
 on:
@@ -15,9 +17,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Tags and the release.
+# Checkout only; the tags and the release are pushed with the releaser app's token.
 permissions:
-  contents: write
+  contents: read
 
 # Two merges in a row must tag in order, each from the one before; never cancel a run mid-push.
 concurrency:
@@ -28,10 +30,20 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Mint the fixdings-releaser app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.FIXDINGS_RELEASER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FIXDINGS_RELEASER_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - uses: actions/checkout@v7
         with:
           # Every tag and commit: the bump reads all the messages since the last version.
           fetch-depth: 0
+          # The tag push below goes out with this credential.
+          token: ${{ steps.app.outputs.token }}
 
       - uses: actions/setup-node@v7
         with:
@@ -48,13 +60,16 @@ jobs:
       - name: Tag, move the major and publish the release
         if: steps.next.outputs.version != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
           VERSION: ${{ steps.next.outputs.version }}
           PREVIOUS: ${{ steps.next.outputs.previous }}
           MAJOR: ${{ steps.next.outputs.major }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The annotated tags' tagger is the app's bot user.
+          bot_id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${SLUG}[bot]"
+          git config user.email "${bot_id}+${SLUG}[bot]@users.noreply.github.com"
           # Resumable: each part is done only when it is not done yet, so re-running a release that
           # failed part-way finishes it instead of skipping it (release-version.sh writes out a
           # HEAD that already is the latest version).

@@ -13,6 +13,9 @@ inputs:
   round-budget:
     description: The round step's `budget`.
     required: true
+  token:
+    description: The fixdings app token the step reads with.
+    required: true
 outputs:
   verdict:
     description: "The comment's verdict line (`VERDICT: CLEAN` or `VERDICT: BLOCKING <k>`) once the round is verified; empty otherwise."
@@ -23,7 +26,7 @@ runs:
     - id: run
       shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ inputs.token }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         RUN_ID: ${{ github.run_id }}

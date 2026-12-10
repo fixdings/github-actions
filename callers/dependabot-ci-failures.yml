@@ -26,8 +26,9 @@ jobs:
   file:
     # The ceiling for the called job, which can only narrow it.
     permissions:
-      actions: read
       contents: read
-      issues: write
-      pull-requests: write
-    uses: fixdings/github-actions/.github/workflows/dependabot-failures.yml@v2
+    uses: fixdings/github-actions/.github/workflows/dependabot-failures.yml@v3
+    with:
+      app-client-id: ${{ vars.FIXDINGS_APP_CLIENT_ID }}
+    secrets:
+      FIXDINGS_APP_PRIVATE_KEY: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}

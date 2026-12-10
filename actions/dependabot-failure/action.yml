@@ -1,11 +1,15 @@
 name: File a Dependabot PR's CI failure
 description: Files a failed run on an open Dependabot PR as one issue, and links it from the PR's body with a Closes line.
+inputs:
+  token:
+    description: The fixdings app token the step reads and writes with.
+    required: true
 runs:
   using: composite
   steps:
     - shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
         HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

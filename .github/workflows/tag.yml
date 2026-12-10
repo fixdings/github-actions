@@ -6,31 +6,63 @@ name: Claude Code
 # caller's, so `github.actor` and `github.event` below describe the comment that started it.
 on:
   workflow_call:
+    inputs:
+      app-client-id:
+        description: The caller's `vars.FIXDINGS_APP_CLIENT_ID`, the fixdings app Claude acts as.
+        type: string
+        required: true
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      FIXDINGS_APP_PRIVATE_KEY:
         required: true
 
 jobs:
   claude:
-    # Breaks the self-trigger loop: the action posts as claude[bot], so a reply quoting
+    # Breaks the self-trigger loop: the action posts as fixdings[bot], so a reply quoting
     # "@claude ..." would re-fire this on its own output. It is also why there is no
     # `allowed_bots` below — this guard rejects the only actor one could admit.
     if: |
-      github.actor != 'claude[bot]'
+      github.actor != 'fixdings[bot]'
       && contains(github.event.comment.body, '@claude')
     runs-on: ubuntu-latest
-    # github.token only, and read-only. Claude commits, comments and opens PRs with the App token
-    # (src/entrypoints/run.ts sets it as GITHUB_TOKEN/GH_TOKEN; the file_ops server takes it);
-    # the action reads github.token only for the github_ci server (`actions: read`) and the Bun
-    # download. So the checkout credential below, which holds github.token, can push nothing
-    # (the route PR #16's run took) and write no comment, label or PR.
+    # github.token only, and read-only. Claude commits, comments and opens PRs with the fixdings
+    # app token below, passed as `github_token` (src/github/token.ts uses it and skips the OIDC
+    # exchange); github.token serves the checkout and the github_ci server (`actions: read`).
+    # So the checkout credential below, which holds github.token, can push nothing (the route
+    # PR #16's run took) and write no comment, label or PR.
     permissions:
       contents: read
-      pull-requests: read
-      issues: read
-      id-token: write
       actions: read
     steps:
+      # The token Claude acts with, and the only scopes it has: the job `permissions:` above do
+      # not bound it. `workflows: write` lets a commit touch .github/workflows/ — a person started
+      # this run. Kept off the unattended review-fix.yml on purpose: a workflow edited on a PR
+      # branch runs with this repo's secrets on the next push. An installation token lives one
+      # hour, so a run longer than that loses GitHub access; nothing after Claude needs it.
+      - name: Mint the fixdings app token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: read
+          permission-workflows: write
+
+      # The action commits as `bot_name` with `bot_id`, which default to claude[bot]'s; a commit
+      # pushed with another app's token under that identity is refused (docs/faq.md).
+      - name: Look up the app's bot user
+        id: bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: echo "id=$(gh api "users/${SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -48,20 +80,15 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app.outputs.token }}
+          bot_id: ${{ steps.bot.outputs.id }}
+          bot_name: ${{ steps.app.outputs.app-slug }}[bot]
           # NOT redundant with the job `permissions: actions: read` above: that
           # grants the token the scope; this input opts the action into exposing
-          # CI/run-log reading to Claude. claude-code-action requires BOTH.
-          # `workflows: write` lets a commit touch .github/workflows/. It goes to the App-token
-          # exchange only — `workflows` is not a GITHUB_TOKEN scope, so it has no job-level twin.
-          # UNVERIFIED: docs/configuration.md lists it as requestable and docs/security.md as
-          # requested by the App, but docs/faq.md ("Why won't Claude update workflow files…")
-          # says the App withholds it. If the exchange refuses it, EVERY run of this workflow
-          # fails at "App token exchange failed" — delete the line. Kept off the unattended
-          # claude-review-fix.yml on purpose: a workflow edited on a PR branch runs with this
-          # repo's secrets on the next push, so only a run a person started may write one.
+          # CI/run-log reading to Claude. claude-code-action requires BOTH. With `github_token`
+          # set there is no OIDC exchange, so this input scopes nothing: the mint step does.
           additional_permissions: |
             actions: read
-            workflows: write
           track_progress: true
           # Default is TRUE and this workflow is tag mode, so PR feedback would carry a
           # `[Fix this →](https://claude.ai/code?q=…)` link per finding. Off: this run can
