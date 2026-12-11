@@ -315,6 +315,13 @@ case "$decision" in
   *) dismiss_stale_approvals ;;
 esac
 fresh_run="A re-run keeps the workflow version the run started with, so a failure a new release fixes needs a fresh run instead: push to the branch, or close and reopen the PR."
+# No tracking comment at all is not a review with the wrong verdict count: the usual cause is a
+# review caller and a gate caller on different majors, which post and read different logins
+# (v2's gate read `claude[bot]` while v3's review posts as `fixdings[bot]`), and a re-run of the
+# review cannot fix that.
+no_comment=""
+if [ -z "$failed" ] && [ "$comment" = "{}" ]; then no_comment=yes; fi
+no_comment_why="The gate found no review tracking comment by \`$CLAUDE_BOT\` for the review run ($run_link), so the change is unreviewed and the gate approved nothing. The review and gate callers may be on different versions of fixdings/github-actions: pin both to the same \`@v<major>\`, then push to the branch for a fresh run."
 case "$decision" in
   "skip stale")
     echo "Skipped: PR #$PR is $pr_state, draft=$pr_draft, on an accepted base=$(case "$pr_base" in "$DEFAULT_BRANCH" | group/*) echo yes ;; *) echo no ;; esac), head moved=$([ "$pr_head" != "$HEAD_SHA" ] && echo yes || echo no)."
@@ -335,6 +342,8 @@ case "$decision" in
       why="The author is not an owner, member or collaborator and has no write access, so the gate approved nothing."
     elif [ "$RUN_CONCLUSION" != success ] && ! case "$verdicts" in "VERDICT: BLOCKING "*) true ;; *) false ;; esac; then
       why="The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link). $fresh_run"
+    elif [ -n "$no_comment" ]; then
+      why=$no_comment_why
     elif [ "$(printf '%s' "$verdicts" | grep -c . || true)" -ne 1 ]; then
       why="The review left no single verdict, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link). $fresh_run"
     elif [ "${changes:-0}" != 0 ]; then
@@ -360,6 +369,8 @@ case "$decision" in
     # though the review may have failed and never looked at the change.
     if [ "$RUN_CONCLUSION" != success ] && ! case "$verdicts" in "VERDICT: BLOCKING "*) true ;; *) false ;; esac; then
       why="The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link). $fresh_run"
+    elif [ -n "$no_comment" ]; then
+      why=$no_comment_why
     elif [ "$(printf '%s' "$verdicts" | grep -c . || true)" -ne 1 ]; then
       why="The review left no single verdict, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link). $fresh_run"
     elif [ "${changes:-0}" != 0 ]; then
@@ -379,7 +390,11 @@ case "$decision" in
     needs_human review-failed "the review run failed" "Review run: $run_link"
     exit 0 ;;
   "review-failed verdict")
-    needs_human review-failed "the review left no single verdict" "The run's tracking comment does not hold exactly one \`VERDICT:\` line. Review run: $run_link"
+    if [ -n "$no_comment" ]; then
+      needs_human review-failed "the gate found no review tracking comment" "$no_comment_why"
+    else
+      needs_human review-failed "the review left no single verdict" "The run's tracking comment does not hold exactly one \`VERDICT:\` line. Review run: $run_link"
+    fi
     exit 0 ;;
   changes-requested)
     needs_human changes-requested "a reviewer requested changes" "$changes reviewer(s) currently request changes on this PR."
