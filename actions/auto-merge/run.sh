@@ -132,6 +132,13 @@ dismiss_stale_approvals() {
 # other bot, and every other outsider, still stops.
 DEPENDABOT_BOT='dependabot[bot]'
 RELEASER_BOT='fixdings-releaser[bot]'
+# An owner, member or collaborator, an author with write access, or a trusted bot.
+trusted_author() {
+  case "$author" in OWNER | MEMBER | COLLABORATOR) return 0 ;; esac
+  case "$author_perm" in admin | write) return 0 ;; esac
+  trusted_bot
+}
+
 trusted_bot() {
   [ "$REPO_PRIVATE" = true ] && [ -n "$pr_author_login" ] || return 1
   case "$pr_author_login" in
@@ -159,15 +166,18 @@ decide() {
   fi
   if [ -n "$failed" ]; then echo "gate-error $failed"; return; fi
   if [ "$nfiles" != "$pr_files" ]; then echo "needs-human toomany"; return; fi
-  if [ -n "$wf_changed" ]; then echo "needs-human workflow"; return; fi
-  case "$author" in
-    OWNER | MEMBER | COLLABORATOR) ;;
-    *)
-      case "$author_perm" in
-        admin | write) ;;
-        *) trusted_bot || { echo "needs-human outsider"; return; } ;;
-      esac ;;
-  esac
+  # An edited review workflow is never merged here. A trusted author's clean round is approved,
+  # so a repo that requires an approval lets a person merge it (the author cannot approve their
+  # own PR); the approval rests on a review the PR could have rewritten, so a person reads it.
+  if [ -n "$wf_changed" ]; then
+    if trusted_author && [ "$RUN_CONCLUSION" = success ] && [ "$verdicts" = "VERDICT: CLEAN" ] && [ "${changes:-0}" = 0 ]; then
+      echo "needs-human workflow-approve"
+    else
+      echo "needs-human workflow"
+    fi
+    return
+  fi
+  trusted_author || { echo "needs-human outsider"; return; }
   # A sensitive change with a clean review is approved but never merged: a person merges it.
   if [ -n "$hits" ]; then
     if [ "$RUN_CONCLUSION" = success ] && [ "$verdicts" = "VERDICT: CLEAN" ] && [ "${changes:-0}" = 0 ]; then
@@ -287,7 +297,12 @@ case "$decision" in
     needs_human needs-human "too many files to check" "The PR changes $pr_files files, but the files API returned only $nfiles, so the review workflow and the sensitive paths cannot all be checked."
     exit 0 ;;
   "needs-human workflow")
-    needs_human needs-human "this PR changes the review workflow" "This PR edits, deletes or renames \`$REVIEW_WORKFLOW\`, so the review that ran cannot be trusted to have been the real one."
+    needs_human needs-human "this PR changes the review workflow" "This PR edits, deletes or renames \`$REVIEW_WORKFLOW\`, so the review that ran cannot be trusted to have been the real one. The gate approved nothing: the author is not trusted, the review is not clean, or a reviewer requested changes."
+    exit 0 ;;
+  "needs-human workflow-approve")
+    if approve_head; then approved="The review is clean, so the gate approved $HEAD_SHA; a person reads the change and merges it."
+    else approved="The review is clean, but the gate could not approve $HEAD_SHA: turn on \"Allow GitHub Actions to create and approve pull requests\" (Settings → Actions → General)."; fi
+    needs_human needs-human "this PR changes the review workflow" "This PR edits, deletes or renames \`$REVIEW_WORKFLOW\`, so the review that ran cannot be trusted to have been the real one. $approved"
     exit 0 ;;
   "needs-human outsider")
     # What the trust check read, so a wrong stop is diagnosable from the log. All three

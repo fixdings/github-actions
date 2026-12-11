@@ -1309,7 +1309,7 @@ const runFn = (fnSrc, call, env) => {
 };
 // `decide` with the 2.9 exception it calls, and the bot logins that exception reads.
 const shellConst = (name, src = mergeScript()) => new RegExp(`^${name}='([^']*)'$`, "m").exec(src)?.[1];
-const decideFn = () => `${shellFn(mergeScript(), "trusted_bot")}\n${shellFn(mergeScript(), "decide")}`;
+const decideFn = () => ["trusted_author", "trusted_bot", "decide"].map((f) => shellFn(mergeScript(), f)).join("\n");
 // A PR the gate merges: every fact as the reads report it for a clean, unmoved, insider PR.
 const CLEAN_FACTS = {
   CLAUDE_BOT: shellConst("CLAUDE_BOT", readWorkflow(`${ACTIONS_DIR}lib/run-comment.sh`)),
@@ -1419,6 +1419,12 @@ test("the gate's decision over fixtures: order, staleness first, no label for a 
   // (the action skips such a PR while its run passes), so it is reported first.
   assert.equal(run({ wf_changed: "yes", verdicts: "" }), "needs-human workflow");
   assert.equal(run({ wf_changed: "yes", RUN_CONCLUSION: "failure" }), "needs-human workflow");
+  // An edited review workflow never merges; a trusted author's clean round is approved, so a person
+  // can merge where an approval is required and the author cannot give it.
+  assert.equal(run({ wf_changed: "yes" }), "needs-human workflow-approve", "clean + edited review workflow: approve, no merge");
+  for (const over of [{ author: "NONE" }, { verdicts: "VERDICT: BLOCKING 2" }, { verdicts: "VERDICT: CLEAN\nVERDICT: CLEAN" }, { changes: "1" }]) {
+    assert.equal(run({ wf_changed: "yes", ...over }), "needs-human workflow", `no approval for ${JSON.stringify(over)}`);
+  }
   // pulls/files stops at 3000: a list shorter than the PR's changed_files may hide the workflow
   // or a sensitive path, so it fails safe — and before either check, which it would make a guess.
   assert.equal(run({ nfiles: "3000", pr_files: "3400" }), "needs-human toomany");
@@ -1430,7 +1436,7 @@ test("the gate's decision over fixtures: order, staleness first, no label for a 
     assert.equal(run({ hits: ".github/x.yml", ...over }), "needs-human sensitive", `no approval for ${JSON.stringify(over)}`);
   }
   assert.equal(run({ hits: ".github/x.yml", author: "NONE" }), "needs-human outsider", "an outsider is never approved");
-  assert.equal(run({ hits: ".github/x.yml", wf_changed: "yes" }), "needs-human workflow", "nor an edited review workflow");
+  assert.equal(run({ hits: ".github/x.yml", wf_changed: "yes" }), "needs-human workflow-approve", "an edited review workflow is reported first, still never merged");
   assert.equal(run({ verdicts: "VERDICT: BLOCKING 2" }), "skip blocking", "BLOCKING is the review rounds' to handle");
   // Every outcome is merge, skip, or one of the five tokens.
   for (const over of [{ author: "NONE" }, { RUN_CONCLUSION: "failure" }, { changes: "2" }, { failed: "changed-files" }]) {
@@ -1881,8 +1887,13 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   ]) {
     const r = gate({ over: files(list), sensitive: "docs/" });
     assert.match(r.comment, /^\*\*Not merged: needs-human — this PR changes the review workflow/, `a ${what} review workflow`);
-    assert.ok(!r.merged);
+    assert.ok(!r.merged && r.labels, `a ${what} review workflow is never merged:\n${r.log}`);
+    assert.equal(r.approved.length, 1, `a clean round of a ${what} review workflow is approved:\n${r.log}`);
+    assert.match(r.comment, /the gate approved abc; a person reads the change and merges it/);
   }
+  const wfFailed = gate({ conclusion: "failure", over: files([{ filename: WF, status: "modified" }]), sensitive: "docs/" });
+  assert.deepEqual(wfFailed.approved, [], "a failed review of an edited review workflow approves nothing");
+  assert.match(wfFailed.comment, /The gate approved nothing/);
   // Renaming a sensitive file away is a change to it.
   const away = gate({ over: files([{ filename: "docs/x.md", previous_filename: ".claude/rules/x.md", status: "renamed" }]) });
   assert.match(away.comment, /^\*\*Not merged: needs-human — it changes sensitive paths/);
