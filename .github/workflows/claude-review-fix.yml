@@ -21,9 +21,9 @@ jobs:
     # The ceiling for the called job, which can only narrow it.
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
-      id-token: write
-    uses: fixdings/github-actions/.github/workflows/review-fix.yml@v2
+    uses: fixdings/github-actions/.github/workflows/review-fix.yml@v3
+    with:
+      app-client-id: ${{ vars.FIXDINGS_APP_CLIENT_ID }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FIXDINGS_APP_PRIVATE_KEY: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
