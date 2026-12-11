@@ -1,0 +1,29 @@
+name: Check who wrote what Claude would read
+description: In a public repo, lets Claude run only on a trusted author's issue or PR and names the trusted commenters, whose comments alone it is given. A private repo is not checked.
+inputs:
+  token:
+    description: The fixdings app token the step reads and comments with.
+    required: true
+outputs:
+  allowed:
+    description: "`true` when Claude may run."
+    value: ${{ steps.run.outputs.allowed }}
+  actors:
+    description: The trusted commenters, comma-separated, for `include_comments_by_actor`; empty in a private repo (every comment).
+    value: ${{ steps.run.outputs.actors }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        REPO_PRIVATE: ${{ github.event.repository.private }}
+        ACTOR: ${{ github.actor }}
+        # `issue_comment` carries an issue or a PR as `issue`; `pull_request_review_comment` as `pull_request`.
+        NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        AUTHOR: ${{ github.event.issue.user.login || github.event.pull_request.user.login }}
+        AUTHOR_ASSOCIATION: ${{ github.event.issue.author_association || github.event.pull_request.author_association }}
+        IS_PR: ${{ github.event.pull_request != null || github.event.issue.pull_request != null }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

@@ -1313,7 +1313,8 @@ const decideFn = () => ["trusted_author", "trusted_bot", "decide"].map((f) => sh
 // A PR the gate merges: every fact as the reads report it for a clean, unmoved, insider PR.
 const CLEAN_FACTS = {
   CLAUDE_BOT: shellConst("CLAUDE_BOT", readWorkflow(`${ACTIONS_DIR}lib/run-comment.sh`)),
-  TOKEN_BOT: shellConst("TOKEN_BOT"), DEPENDABOT_BOT: shellConst("DEPENDABOT_BOT"), RELEASER_BOT: shellConst("RELEASER_BOT"), GATE_BOT: "fixdings[bot]",
+  TOKEN_BOT: shellConst("TOKEN_BOT"), DEPENDABOT_BOT: shellConst("DEPENDABOT_BOT"), RELEASER_BOT: shellConst("RELEASER_BOT", readWorkflow(`${ACTIONS_DIR}lib/trust.sh`)),
+  APPROVAL_BOT: shellConst("APPROVAL_BOT", readWorkflow(`${ACTIONS_DIR}lib/trust.sh`)), GATE_BOT: "fixdings[bot]",
   failed: "", pr_state: "open", pr_draft: "false", pr_head: "abc", pr_base: "main", author: "MEMBER",
   wf_changed: "", nfiles: "1", pr_files: "1", hits: "", changes: "0", verdicts: "VERDICT: CLEAN",
   HEAD_SHA: "abc", DEFAULT_BRANCH: "main", RUN_CONCLUSION: "success", is_land: "", members: "",
@@ -1366,20 +1367,32 @@ test("the gate's decision over fixtures: order, staleness first, no label for a 
   for (const author_perm of ["read", "none", ""]) {
     assert.equal(run({ author: "CONTRIBUTOR", author_perm }), "needs-human outsider", `${author_perm || "(unread)"} access is not`);
   }
-  // A bot's PR (author_association NONE): trusted only in a private repo, and only the repo's own
-  // bots — in a public repo anyone can write the issue or comment a bot acts on.
+  // A bot's PR (author_association NONE): in a private repo the repo's own bots are trusted. In a
+  // public repo anyone can write the issue or comment a bot acts on, so only the fixdings apps:
+  // Claude's PR when the issue it came from has a trusted author (`source_trusted`).
   const claudePr = { author: "NONE", pr_author_login: "fixdings[bot]", pr_head_ref: "claude/issue-7-1", REPO_PRIVATE: "true" };
   assert.equal(run(claudePr), "merge", "Claude's PR in a private repo merges");
-  assert.equal(run({ ...claudePr, REPO_PRIVATE: "false" }), "needs-human outsider", "a public repo keeps the stop");
-  assert.equal(run({ ...claudePr, REPO_PRIVATE: "" }), "needs-human outsider", "an unknown visibility keeps the stop");
+  assert.equal(run({ ...claudePr, REPO_PRIVATE: "false" }), "needs-human outsider", "a public repo stops an unchecked issue");
+  assert.equal(run({ ...claudePr, REPO_PRIVATE: "false", source_trusted: "yes" }), "merge", "a public repo merges a trusted issue's PR");
+  assert.equal(run({ ...claudePr, REPO_PRIVATE: "", source_trusted: "yes" }), "needs-human outsider", "an unknown visibility keeps the stop");
+  assert.equal(run({ ...claudePr, pr_author_login: "someone", REPO_PRIVATE: "false", source_trusted: "yes" }), "needs-human outsider",
+    "a trusted issue trusts only Claude's PR");
   assert.equal(run({ ...claudePr, pr_author_login: "someone" }), "needs-human outsider", "only a listed bot");
   for (const login of ["github-actions[bot]", "fixdings[bot]", "dependabot[bot]", "fixdings-releaser[bot]"]) {
     const botPr = { author: "NONE", pr_author_login: login, pr_head_ref: "feature/x" };
     assert.equal(run({ ...botPr, REPO_PRIVATE: "true" }), "merge", `${login} is trusted in a private repo, from any branch`);
-    for (const REPO_PRIVATE of ["false", ""]) {
-      assert.equal(run({ ...botPr, REPO_PRIVATE }), "needs-human outsider", `${login} stops in a repo whose private is ${REPO_PRIVATE || "(unread)"}`);
-    }
+    assert.equal(run({ ...botPr, REPO_PRIVATE: "" }), "needs-human outsider", `${login} stops in a repo whose visibility is unread`);
   }
+  for (const login of ["github-actions[bot]", "fixdings[bot]"]) {
+    assert.equal(run({ author: "NONE", pr_author_login: login, pr_head_ref: "feature/x", REPO_PRIVATE: "false" }), "needs-human outsider",
+      `${login} stops in a public repo`);
+  }
+  for (const login of ["fixdings-releaser[bot]", "fixdings-approval[bot]", "dependabot[bot]"]) {
+    assert.equal(run({ author: "NONE", pr_author_login: login, pr_head_ref: "feature/x", REPO_PRIVATE: "false", GATE_BOT: "" }), "merge",
+      `${login} is trusted in a public repo too`);
+  }
+  assert.equal(run({ author: "NONE", pr_author_login: "github-actions[bot]", GATE_BOT: "github-actions[bot]", REPO_PRIVATE: "false" }),
+    "needs-human outsider", "the gate's bot is not trusted in a public repo, where it may be GITHUB_TOKEN's");
   assert.equal(run({ author: "NONE", pr_author_login: "other[bot]", GATE_BOT: "other[bot]", REPO_PRIVATE: "true" }), "merge",
     "the gate's bot is whichever app the caller passed in");
   for (const pr_author_login of ["renovate[bot]", "jane-doe", ""]) {
@@ -2034,9 +2047,24 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   ] };
   const leftovers = gate({ over: withLeftovers, repoPrivate: "true", headBranch: "claude/issue-7-1" });
   assert.ok(leftovers.merged && leftovers.issue === "" && !/issue create/.test(leftovers.calls), `the gate files no issue:\n${leftovers.log}`);
-  const publicRepo = gate({ over: claudePr, repoPrivate: "false", headBranch: "claude/issue-7-1" });
-  assert.ok(!publicRepo.merged, "a public repo keeps the outsider stop");
+  // A public repo: Claude's PR is trusted through the issue its branch names, `claude/issue-7-…`.
+  const sourceIssue = (user, author_association) => ({ ...claudePr, "repos/o/r/issues/7": { user: { login: user }, author_association } });
+  const publicRepo = gate({ over: sourceIssue("jane-doe", "NONE"), repoPrivate: "false", headBranch: "claude/issue-7-1" });
+  assert.ok(!publicRepo.merged, "an outsider's issue keeps the outsider stop");
   assert.match(publicRepo.comment, /^\*\*Not merged: needs-human — the author is not an owner/);
+  assert.match(publicRepo.calls, /collaborators\/jane-doe\/permission/, "an untrusted association is read again as a permission");
+  for (const [user, assoc] of [["owner", "OWNER"], ["member", "MEMBER"], ["helper", "COLLABORATOR"], ["fixdings[bot]", "NONE"]]) {
+    const r = gate({ over: sourceIssue(user, assoc), repoPrivate: "false", headBranch: "claude/issue-7-1" });
+    assert.ok(r.merged && !r.labels, `${user}'s issue makes Claude's PR trusted in a public repo:\n${r.log}`);
+  }
+  const privateMemberIssue = gate({ over: { ...sourceIssue("hidden", "CONTRIBUTOR"), "repos/o/r/collaborators/hidden/permission": { permission: "write" } },
+    repoPrivate: "false", headBranch: "claude/issue-7-1" });
+  assert.ok(privateMemberIssue.merged, `write access trusts a private member's issue:\n${privateMemberIssue.log}`);
+  const unreadIssue = gate({ over: claudePr, fail: ["repos/o/r/issues/7"], repoPrivate: "false", headBranch: "claude/issue-7-1" });
+  assert.match(unreadIssue.comment, /^\*\*Not merged: gate-error — the gate could not read `source-issue`/, "a failed issue read is a gate error");
+  const otherBranch = { ...sourceIssue("owner", "OWNER"), "repos/o/r/pulls/7": { ...claudePr["repos/o/r/pulls/7"], head: { sha: "abc", ref: "claude/pr-7-1" } } };
+  const notFromIssue = gate({ over: otherBranch, repoPrivate: "false", headBranch: "claude/pr-7-1" });
+  assert.ok(!notFromIssue.merged && !/repos\/o\/r\/issues\/7 /.test(notFromIssue.calls), "a branch naming no issue reads none and stops");
   // The other trusted bots merge in a private repo.
   const botPr = (login) => ({ ...withLeftovers, "repos/o/r/pulls/7": { ...base["repos/o/r/pulls/7"], author_association: "NONE",
     head: { sha: "abc", ref: "feature/x" }, user: { login } } });
@@ -2494,4 +2522,125 @@ test("ci.yml runs npm test before anything is installed", () => {
   const src = readWorkflow(".github/workflows/ci.yml");
   assert.match(src, /run: npm test/);
   assert.doesNotMatch(src, /npm (ci|install)/, "a step installs packages, so the no-node_modules proof is gone");
+});
+
+// tag.yml's trust step. claude-code-action refuses a commenter without write access, but hands
+// Claude the issue or PR body and every comment on it; in a public repo anyone writes those.
+test("the tag workflow checks who wrote the thread before Claude runs, and passes only trusted comments", () => {
+  const src = readWorkflow(TAG_WORKFLOW);
+  const mint = src.indexOf("uses: ./.fixdings-actions/actions/app-token");
+  const trust = src.indexOf("uses: ./.fixdings-actions/actions/tag-trust");
+  const claude = src.indexOf("uses: anthropics/claude-code-action@v1");
+  assert.ok(mint > 0 && mint < trust && trust < claude, "the trust step runs after the mint (it reads with the token) and before Claude");
+  assert.match(src, /^ {8}id: trust\n {8}uses: \.\/\.fixdings-actions\/actions\/tag-trust\n {8}with:\n {10}token: \$\{\{ steps\.app\.outputs\.token \}\}$/m);
+  assert.match(src, /^ {8}id: claude\n {8}if: steps\.trust\.outputs\.allowed == 'true'\n/m, "Claude runs only when the step allows it");
+  assert.match(src, /^ {10}include_comments_by_actor: \$\{\{ steps\.trust\.outputs\.actors \}\}$/m, "only the trusted commenters reach Claude");
+  const yml = actionYml("tag-trust");
+  assert.match(yml, /REPO_PRIVATE: \$\{\{ github\.event\.repository\.private \}\}/);
+  assert.match(yml, /AUTHOR: \$\{\{ github\.event\.issue\.user\.login \|\| github\.event\.pull_request\.user\.login \}\}/,
+    "an issue comment carries the thread as `issue`, a review comment as `pull_request`");
+});
+
+test("the tag trust step against a fake gh: trusted authors only, trusted comments only, private repos unchecked", () => {
+  const key = (url) => url.replace(/[^A-Za-z0-9]/g, "_");
+  const fakeGh = [
+    "#!/bin/sh",
+    'echo "$*" >> "$FAKE_DIR/calls"',
+    'case "$1" in',
+    "  api)",
+    '    shift; jq=""; url=""; while [ $# -gt 0 ]; do case "$1" in --paginate) ;; --jq) jq=$2; shift ;; *) url=$1 ;; esac; shift; done',
+    "    f=\"$FAKE_DIR/api/$(printf '%s' \"$url\" | tr -c 'A-Za-z0-9' '_')\"",
+    '    [ -f "$f.fail" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }',
+    '    [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }',
+    '    if [ -n "$jq" ]; then exec jq -r "$jq" "$f"; else cat "$f"; fi ;;',
+    '  issue|pr) [ "$2" = comment ] || exit 1; echo "$1 $3" > "$FAKE_DIR/target"; while [ $# -gt 0 ]; do [ "$1" = --body ] && printf "%s" "$2" > "$FAKE_DIR/comment"; shift; done ;;',
+    "esac",
+  ].join("\n");
+  const c = (login, author_association) => ({ user: { login }, author_association });
+  const run = ({ priv = "false", author = "owner", assoc = "OWNER", isPr = "false", api = {}, fail = [] } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "tag-trust-"));
+    try {
+      writeFileSync(join(dir, "gh"), fakeGh);
+      chmodSync(join(dir, "gh"), 0o755);
+      mkdirSync(join(dir, "api"));
+      const base = { "repos/o/r/issues/5/comments?per_page=100": [] };
+      if (isPr === "true") Object.assign(base, { "repos/o/r/pulls/5/comments?per_page=100": [], "repos/o/r/pulls/5/reviews?per_page=100": [] });
+      for (const [url, v] of Object.entries({ ...base, ...api })) writeFileSync(join(dir, "api", key(url)), JSON.stringify(v));
+      for (const url of fail) writeFileSync(join(dir, "api", key(url) + ".fail"), "");
+      writeFileSync(join(dir, "out"), "");
+      const r = spawnSync("bash", ["--noprofile", "--norc"], {
+        input: actionScript("tag-trust"), encoding: "utf8", cwd: dir,
+        env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, TMPDIR: dir, GITHUB_ACTION_PATH: actionPath("tag-trust"),
+          GITHUB_OUTPUT: join(dir, "out"), GH_TOKEN: "x", GH_REPO: "o/r", REPO_PRIVATE: priv, ACTOR: "asker",
+          NUMBER: "5", AUTHOR: author, AUTHOR_ASSOCIATION: assoc, IS_PR: isPr },
+      });
+      const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
+      const out = Object.fromEntries(read("out").split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+      return { status: r.status, log: r.stdout + r.stderr, out, actors: (out.actors ?? "").split(",").filter(Boolean).sort(),
+        comment: read("comment"), target: read("target").trim(), calls: read("calls") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // A private repo: unchecked, as before — every comment, no read.
+  const priv = run({ priv: "true", author: "jane-doe", assoc: "NONE" });
+  assert.ok(priv.status === 0 && priv.out.allowed === "true" && priv.out.actors === "" && !priv.calls, `a private repo is not checked:\n${priv.log}`);
+  // Only an explicit `false` is public, but an unread visibility is checked like one.
+  assert.equal(run({ priv: "", author: "jane-doe", assoc: "NONE" }).out.allowed, "false", "an unread visibility is checked");
+
+  // An outsider's issue: not run, and one comment says why.
+  const outsider = run({ author: "jane-doe", assoc: "NONE" });
+  assert.equal(outsider.status, 0, outsider.log);
+  assert.equal(outsider.out.allowed, "false");
+  assert.equal(outsider.target, "issue 5");
+  assert.match(outsider.comment, /^\*\*Claude did not run:\*\* this repository is public, and this issue was opened by `jane-doe`/);
+  assert.match(outsider.calls, /collaborators\/jane-doe\/permission/, "an untrusted association is read again as a permission");
+  assert.doesNotMatch(outsider.calls, /comments/, "an outsider's thread is not read");
+  for (const assoc of ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", ""]) {
+    assert.equal(run({ author: "jane-doe", assoc }).out.allowed, "false", `${assoc || "(empty)"} is an outsider`);
+  }
+  for (const author of ["renovate[bot]", "dependabot[bot]", "github-actions[bot]"]) {
+    const r = run({ author, assoc: "NONE" });
+    assert.ok(r.out.allowed === "false" && !/permission/.test(r.calls), `${author} is not a fixdings app, and a bot is never read as a collaborator`);
+  }
+  const outsiderPr = run({ author: "jane-doe", assoc: "NONE", isPr: "true" });
+  assert.ok(outsiderPr.out.allowed === "false" && outsiderPr.target === "pr 5", "an outsider's PR is refused on the PR");
+  assert.match(outsiderPr.comment, /this pull request was opened by `jane-doe`/);
+
+  // Trusted authors: owner, member, collaborator, write access, a fixdings app.
+  for (const assoc of ["OWNER", "MEMBER", "COLLABORATOR"]) assert.equal(run({ author: "a", assoc }).out.allowed, "true", `${assoc} is trusted`);
+  for (const app of ["fixdings[bot]", "fixdings-approval[bot]", "fixdings-releaser[bot]"]) {
+    assert.equal(run({ author: app, assoc: "NONE" }).out.allowed, "true", `${app} is trusted`);
+  }
+  for (const [permission, allowed] of [["admin", "true"], ["write", "true"], ["read", "false"], ["none", "false"]]) {
+    const r = run({ author: "hidden", assoc: "CONTRIBUTOR", api: { "repos/o/r/collaborators/hidden/permission": { permission } } });
+    assert.equal(r.out.allowed, allowed, `${permission} access: ${allowed}`);
+  }
+
+  // Only trusted commenters, plus the one who asked; never an outsider, never empty.
+  const thread = run({ api: { "repos/o/r/issues/5/comments?per_page=100": [
+    c("owner", "OWNER"), c("member2", "MEMBER"), c("jane-doe", "NONE"), c("hidden", "CONTRIBUTOR"), c("fixdings[bot]", "NONE"),
+    c("renovate[bot]", "NONE"), c("asker", "COLLABORATOR"), c("member2", "MEMBER"),
+  ], "repos/o/r/collaborators/hidden/permission": { permission: "write" } } });
+  assert.equal(thread.status, 0, thread.log);
+  assert.deepEqual(thread.actors, ["asker", "fixdings[bot]", "hidden", "member2", "owner"], thread.log);
+  assert.match(thread.log, /Comments left out \(not trusted\): (?:jane-doe renovate\[bot\]|renovate\[bot\] jane-doe)\./);
+  assert.ok(!thread.comment, "a trusted thread gets no refusal comment");
+  assert.deepEqual(run().actors, ["asker"], "with no comments the list still names the asker: an empty one passes every comment");
+
+  // A PR: its review comments and reviews are read too.
+  const pr = run({ isPr: "true", author: "fixdings[bot]", assoc: "NONE", api: {
+    "repos/o/r/pulls/5/comments?per_page=100": [c("reviewer", "MEMBER"), c("drive-by", "NONE")],
+    "repos/o/r/pulls/5/reviews?per_page=100": [c("approver", "COLLABORATOR"), c("stranger", "CONTRIBUTOR")],
+  } });
+  assert.deepEqual(pr.actors, ["approver", "asker", "reviewer"], pr.log);
+
+  // A failed read fails the job, so Claude never runs on an unchecked thread.
+  const unreadComments = run({ fail: ["repos/o/r/issues/5/comments?per_page=100"] });
+  assert.ok(unreadComments.status !== 0 && unreadComments.out.allowed === undefined, `a failed comment read fails:\n${unreadComments.log}`);
+  const unreadPerm = run({ author: "x", assoc: "NONE", fail: ["repos/o/r/collaborators/x/permission"] });
+  assert.ok(unreadPerm.status !== 0 && unreadPerm.out.allowed === undefined, "a failed permission read is not a 404");
+  const unreadCommenter = run({ api: { "repos/o/r/issues/5/comments?per_page=100": [c("y", "NONE")] }, fail: ["repos/o/r/collaborators/y/permission"] });
+  assert.ok(unreadCommenter.status !== 0 && unreadCommenter.out.allowed === undefined, "a commenter's failed permission read fails too");
 });
