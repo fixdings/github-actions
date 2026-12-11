@@ -16,12 +16,13 @@ jobs:
     # The ceiling for the called job, which can only narrow it.
     permissions:
       contents: read
-      pull-requests: write
-      issues: read
-      id-token: write
       actions: read
-    uses: fixdings/github-actions/.github/workflows/review.yml@v2
+      issues: read
+      pull-requests: read
+    uses: fixdings/github-actions/.github/workflows/review.yml@v3
     with:
       round-budget: ${{ vars.CLAUDE_CODE_REVIEW_ROUND_BUDGET }}
+      app-client-id: ${{ vars.FIXDINGS_APP_CLIENT_ID }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      FIXDINGS_APP_PRIVATE_KEY: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
