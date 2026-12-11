@@ -5,7 +5,9 @@ name: Claude Auto Merge
 # comment already lists the findings. Every other outcome that is not a merge — a failed
 # or verdict-less review, a sensitive change, an edited review workflow, an outside author, a
 # human change request, a red check, a refused merge, a failed read — gets the `needs-human` label
-# and one comment opening `**Not merged: <token> — <prose>.**`, the line `watch-pr` reads.
+# and one comment opening `**Not merged: <token> — <prose>.**`, the line `watch-pr` reads. A
+# sensitive change, or an edited review workflow from a trusted author, with a clean review is
+# still approved at the reviewed commit, so a person can merge it where an approval is required.
 # A PR into `group/*` (a milestone group's branch, D-99) is decided and merged like one into the
 # default branch; `group/*` carries no ruleset, so this adds no reach beyond a direct push, and the
 # group's land PR into the default branch passes this whole gate.
