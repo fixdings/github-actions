@@ -297,7 +297,20 @@ case "$decision" in
     needs_human needs-human "too many files to check" "The PR changes $pr_files files, but the files API returned only $nfiles, so the review workflow and the sensitive paths cannot all be checked."
     exit 0 ;;
   "needs-human workflow")
-    needs_human needs-human "this PR changes the review workflow" "This PR edits, deletes or renames \`$REVIEW_WORKFLOW\`, so the review that ran cannot be trusted to have been the real one. The gate approved nothing: the author is not trusted, the review is not clean, or a reviewer requested changes."
+    # Say why nothing was approved, in the order the approval's conditions fail: a crashed
+    # review must not read like a judgement on the change.
+    if ! trusted_author; then
+      why="The author is not an owner, member or collaborator and has no write access, so the gate approved nothing."
+    elif [ "$RUN_CONCLUSION" != success ] && ! case "$verdicts" in "VERDICT: BLOCKING "*) true ;; *) false ;; esac; then
+      why="The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link)."
+    elif [ "$(printf '%s' "$verdicts" | grep -c . || true)" -ne 1 ]; then
+      why="The review left no single verdict, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link)."
+    elif [ "${changes:-0}" != 0 ]; then
+      why="A reviewer requested changes, so the gate approved nothing."
+    else
+      why="The review is not clean, so the gate approved nothing."
+    fi
+    needs_human needs-human "this PR changes the review workflow" "This PR edits, deletes or renames \`$REVIEW_WORKFLOW\`, so the review that ran cannot be trusted to have been the real one. $why"
     exit 0 ;;
   "needs-human workflow-approve")
     if approve_head; then approved="The review is clean, so the gate approved $HEAD_SHA; a person reads the change and merges it."

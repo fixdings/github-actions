@@ -1893,7 +1893,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   }
   const wfFailed = gate({ conclusion: "failure", over: files([{ filename: WF, status: "modified" }]), sensitive: "docs/" });
   assert.deepEqual(wfFailed.approved, [], "a failed review of an edited review workflow approves nothing");
-  assert.match(wfFailed.comment, /The gate approved nothing/);
+  assert.match(wfFailed.comment, /The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first \(https:\/\/github\.com\/o\/r\/actions\/runs\/\d+\)/);
   // Renaming a sensitive file away is a change to it.
   const away = gate({ over: files([{ filename: "docs/x.md", previous_filename: ".claude/rules/x.md", status: "renamed" }]) });
   assert.match(away.comment, /^\*\*Not merged: needs-human — it changes sensitive paths/);
