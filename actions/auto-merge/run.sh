@@ -5,6 +5,7 @@ set -eo pipefail
 # Shared with the other actions: actions/lib/, in the same sparse checkout.
 . "$GITHUB_ACTION_PATH/../lib/run-comment.sh"
 . "$GITHUB_ACTION_PATH/../lib/needs-human.sh"
+. "$GITHUB_ACTION_PATH/../lib/trust.sh"
 
 # Who the gate's approval is from and how its body opens: together they pick out the gate's own
 # approvals, so only those are ever dismissed. GITHUB_TOKEN acts as `github-actions[bot]`; a
@@ -126,12 +127,16 @@ dismiss_stale_approvals() {
 # 2.9's exception, for the bots a repo runs: a PR opened by GITHUB_TOKEN (a workflow), by
 # Claude, by Dependabot, by the gate's own app or by the org's release app (a release workflow's
 # PR, opened with its token so the PR's runs start) reads as author_association NONE. Trusted
-# only in a PRIVATE repo: there only the workflows and the apps installed on the repo act as
+# outright only in a PRIVATE repo: there only the workflows and the apps installed on the repo act as
 # these bots, and an outsider cannot even see it, so the diff is an insider's request. In a
-# public repo anyone can write the issue or comment such a bot acts on. Any
-# other bot, and every other outsider, still stops.
+# public repo anyone can write the issue or comment such a bot acts on, so there only the
+# fixdings apps and Dependabot are: the approval and release apps act on nothing an outsider
+# writes, Dependabot only on the repo's own dependabot.yml (its diff is version bumps; the tag
+# workflow still never runs Claude on its PR, whose body quotes upstream release notes), and Claude's
+# PR is trusted when the issue it was opened for has a trusted author (`source_trusted`), as the
+# tag workflow requires before Claude runs there (actions/tag-trust/run.sh). Any other bot, and
+# every other outsider, still stops.
 DEPENDABOT_BOT='dependabot[bot]'
-RELEASER_BOT='fixdings-releaser[bot]'
 # An owner, member or collaborator, an author with write access, or a trusted bot.
 trusted_author() {
   case "$author" in OWNER | MEMBER | COLLABORATOR) return 0 ;; esac
@@ -140,7 +145,15 @@ trusted_author() {
 }
 
 trusted_bot() {
-  [ "$REPO_PRIVATE" = true ] && [ -n "$pr_author_login" ] || return 1
+  [ -n "$pr_author_login" ] || return 1
+  if [ "$REPO_PRIVATE" = false ]; then
+    case "$pr_author_login" in
+      "$APPROVAL_BOT" | "$RELEASER_BOT" | "$DEPENDABOT_BOT") return 0 ;;
+      "$CLAUDE_BOT") [ "$source_trusted" = yes ] && return 0 ;;
+    esac
+    return 1
+  fi
+  [ "$REPO_PRIVATE" = true ] || return 1
   case "$pr_author_login" in
     "$TOKEN_BOT" | "$CLAUDE_BOT" | "$DEPENDABOT_BOT" | "$GATE_BOT" | "$RELEASER_BOT") return 0 ;;
   esac
@@ -229,6 +242,24 @@ case "$author" in
       fi
     fi ;;
 esac
+
+# 1c. In a public repo, the issue Claude's PR was opened for: its branch is
+#     `claude/issue-<n>-<timestamp>`, pushed by Claude alone. A trusted author makes the PR
+#     trusted; any other branch, or an outsider's issue, leaves it an outsider's.
+source_trusted=""
+if [ "$REPO_PRIVATE" = false ] && [ "$pr_author_login" = "$CLAUDE_BOT" ]; then
+  source_issue=${pr_head_ref#claude/issue-}; source_issue=${source_issue%%-*}
+  case "$pr_head_ref:$source_issue" in
+    claude/issue-*:*[!0-9]* | claude/issue-*:) ;;
+    claude/issue-*)
+      issue=$(gh api "repos/$GH_REPO/issues/$source_issue" --jq '[.user.login, .author_association] | @tsv') || fail source-issue
+      if [ -n "$issue" ]; then
+        IFS=$'\t' read -r issue_login issue_assoc <<< "$issue"
+        rc=0; trusted_login "$GH_REPO" "$issue_login" "$issue_assoc" || rc=$?
+        case "$rc" in 0) source_trusted=yes ;; 2) fail source-issue ;; esac
+      fi ;;
+  esac
+fi
 
 # A land PR — head `group/<g>`, base the default branch — squashes with its body's
 # `## Members` section as the commit body, so the land commit names every member's PRs.
