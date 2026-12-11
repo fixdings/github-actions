@@ -24,15 +24,10 @@ jobs:
   merge:
     # The ceiling for the called job, which can only narrow it.
     permissions:
-      actions: read
-      contents: write
-      pull-requests: write
-      issues: write
-      checks: read
-      statuses: read
-    uses: fixdings/github-actions/.github/workflows/auto-merge.yml@v2
+      contents: read
+    uses: fixdings/github-actions/.github/workflows/auto-merge.yml@v3
     with:
       sensitive-paths: ${{ vars.REVIEW_SENSITIVE_PATHS }}
-      app-client-id: ${{ vars.FIXDINGS_APP_CLIENT_ID }}
+      app-client-id: ${{ vars.FIXDINGS_APPROVAL_APP_CLIENT_ID }}
     secrets:
-      FIXDINGS_APP_PRIVATE_KEY: ${{ secrets.FIXDINGS_APP_PRIVATE_KEY }}
+      FIXDINGS_APPROVAL_APP_PRIVATE_KEY: ${{ secrets.FIXDINGS_APPROVAL_APP_PRIVATE_KEY }}
