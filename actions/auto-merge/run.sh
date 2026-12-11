@@ -357,10 +357,11 @@ case "$decision" in
   "needs-human sensitive")
     # Say why nothing was approved: without it this comment reads like the clean case's,
     # though the review may have failed and never looked at the change.
+    fresh_run="A re-run keeps the workflow version the run started with, so a failure a new release fixes needs a fresh run instead: push to the branch, or close and reopen the PR."
     if [ "$RUN_CONCLUSION" != success ] && ! case "$verdicts" in "VERDICT: BLOCKING "*) true ;; *) false ;; esac; then
-      why="The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link)."
+      why="The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link). $fresh_run"
     elif [ "$(printf '%s' "$verdicts" | grep -c . || true)" -ne 1 ]; then
-      why="The review left no single verdict, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link)."
+      why="The review left no single verdict, so the change is unreviewed and the gate approved nothing: re-run it first ($run_link). $fresh_run"
     elif [ "${changes:-0}" != 0 ]; then
       why="A reviewer requested changes, so the gate approved nothing."
     else
