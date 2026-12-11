@@ -1887,6 +1887,42 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   const silent = gate({ over: { [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: [] } });
   assert.match(silent.comment, /^\*\*Not merged: review-failed — /, "a comment with no verdict is a stop, not a skip");
 
+  // No tracking comment at all is told apart from a wrong verdict count: it names the login the
+  // gate looked for and points at a review/gate caller version skew, where a re-run cannot help.
+  // fixdings/playground PR #2: a v3 review posted as fixdings[bot], a v2 gate read claude[bot].
+  const COMMENTS = `repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`;
+  const NO_COMMENT = /The gate found no review tracking comment by `fixdings\[bot\]` for the review run \(https:\/\/github\.com\/o\/r\/actions\/runs\/99\)[\s\S]*different versions of fixdings\/github-actions/;
+  const NO_VERDICT = /The review left no single verdict/;
+  // The real round-1 shape: a status line and a trailing verdict line, both CLEAN.
+  const realBody = (login) => [{ id: 1, user: { login }, created_at: "2026-10-06T10:00:05Z",
+    body: "**Claude finished @someone's task in 2m 14s** —— [View job](https://github.com/o/r/actions/runs/99)\n\n---\n" +
+      "Round 1 of 3 · VERDICT: CLEAN\n\n### Review checklist\n- [x] Read the full diff.\n\n### Result\nNothing blocks.\n\n\nVERDICT: CLEAN\n" }];
+  const zeroVerdicts = [{ ...base[COMMENTS][0], body: "Claude finished [View job](https://github.com/o/r/actions/runs/99)\n\nReviewing…" }];
+  assert.match(silent.comment, /^\*\*Not merged: review-failed — the gate found no review tracking comment\.\*\*/);
+  assert.match(silent.comment, NO_COMMENT);
+  const otherLogin = gate({ over: { [COMMENTS]: realBody("claude[bot]") } });
+  assert.match(otherLogin.comment, NO_COMMENT, `a comment by another login is no tracking comment:\n${otherLogin.comment}`);
+  const noVerdict = gate({ over: { [COMMENTS]: zeroVerdicts } });
+  assert.match(noVerdict.comment, /^\*\*Not merged: review-failed — the review left no single verdict\.\*\*/);
+  assert.doesNotMatch(noVerdict.comment, NO_COMMENT, "a comment with no verdict line is not a missing comment");
+  const settings = { "repos/o/r/pulls/7/files?per_page=100": [{ filename: ".claude/settings.json" }] };
+  const sensitiveClean = gate({ over: { ...settings, [COMMENTS]: realBody("fixdings[bot]") } });
+  assert.equal(sensitiveClean.approved.length, 1, `the real clean body approves a sensitive change:\n${sensitiveClean.log}`);
+  assert.match(sensitiveClean.comment, /^\*\*Not merged: needs-human — it changes sensitive paths\.\*\*\n\nThe review is clean, so the gate approved abc; a person merges it\./);
+  for (const [what, files, head] of [
+    ["sensitive", settings, /^\*\*Not merged: needs-human — it changes sensitive paths/],
+    ["workflow", { "repos/o/r/pulls/7/files?per_page=100": [{ filename: WF }] }, /^\*\*Not merged: needs-human — this PR changes the review workflow/],
+  ]) {
+    const missing = gate({ over: { ...files, [COMMENTS]: realBody("claude[bot]") } });
+    assert.match(missing.comment, head, missing.comment);
+    assert.match(missing.comment, NO_COMMENT, `a ${what} stop with no tracking comment says so:\n${missing.comment}`);
+    assert.doesNotMatch(missing.comment, NO_VERDICT, `a ${what} stop with no tracking comment does not blame the verdict`);
+    assert.deepEqual(missing.approved, [], `a ${what} stop with no tracking comment approves nothing`);
+    const counted = gate({ over: { ...files, [COMMENTS]: zeroVerdicts } });
+    assert.match(counted.comment, NO_VERDICT, `a ${what} stop with a verdict-less comment keeps its wording:\n${counted.comment}`);
+    assert.doesNotMatch(counted.comment, NO_COMMENT);
+  }
+
   // The review workflow is judged from the PR's own file list, not by comparing blobs: a PR
   // merely BEHIND a default branch that updated it runs the default's copy (a pull_request run
   // uses the merge ref) and must still merge — and the gate reads no workflow blob at all.
