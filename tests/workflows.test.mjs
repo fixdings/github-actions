@@ -1887,11 +1887,14 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   const silent = gate({ over: { [`repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`]: [] } });
   assert.match(silent.comment, /^\*\*Not merged: review-failed — /, "a comment with no verdict is a stop, not a skip");
 
-  // No tracking comment at all is told apart from a wrong verdict count: it names the login the
-  // gate looked for and points at a review/gate caller version skew, where a re-run cannot help.
+  // No tracking comment at all is told apart from a wrong verdict count: it names every login the
+  // search accepts and points at a review/gate caller version skew, where a re-run cannot help.
   // fixdings/playground PR #2: a v3 review posted as fixdings[bot], a v2 gate read claude[bot].
   const COMMENTS = `repos/o/r/issues/7/comments?per_page=100&since=${STARTED}`;
-  const NO_COMMENT = /The gate found no review tracking comment by `fixdings\[bot\]` for the review run \(https:\/\/github\.com\/o\/r\/actions\/runs\/99\)[\s\S]*different versions of fixdings\/github-actions/;
+  const searched = ["CLAUDE_BOT", "ACTIONS_BOT"].map((n) => shellConst(n, readWorkflow(`${ACTIONS_DIR}lib/run-comment.sh`)));
+  assert.deepEqual(searched, ["fixdings[bot]", "github-actions[bot]"], "the logins run_comment accepts");
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const NO_COMMENT = new RegExp(`The gate found no review tracking comment by \`${esc(searched[0])}\` or \`${esc(searched[1])}\` for the review run \\(https://github\\.com/o/r/actions/runs/99\\)[\\s\\S]*different versions of fixdings/github-actions`);
   const NO_VERDICT = /The review left no single verdict/;
   // The real round-1 shape: a status line and a trailing verdict line, both CLEAN.
   const realBody = (login) => [{ id: 1, user: { login }, created_at: "2026-10-06T10:00:05Z",

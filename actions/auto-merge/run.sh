@@ -321,7 +321,7 @@ fresh_run="A re-run keeps the workflow version the run started with, so a failur
 # review cannot fix that.
 no_comment=""
 if [ -z "$failed" ] && [ "$comment" = "{}" ]; then no_comment=yes; fi
-no_comment_why="The gate found no review tracking comment by \`$CLAUDE_BOT\` for the review run ($run_link), so the change is unreviewed and the gate approved nothing. The review and gate callers may be on different versions of fixdings/github-actions: pin both to the same \`@v<major>\`, then push to the branch for a fresh run."
+no_comment_why="The gate found no review tracking comment by \`$CLAUDE_BOT\` or \`$ACTIONS_BOT\` for the review run ($run_link), so the change is unreviewed and the gate approved nothing. The review and gate callers may be on different versions of fixdings/github-actions: pin both to the same \`@v<major>\`, then push to the branch for a fresh run."
 case "$decision" in
   "skip stale")
     echo "Skipped: PR #$PR is $pr_state, draft=$pr_draft, on an accepted base=$(case "$pr_base" in "$DEFAULT_BRANCH" | group/*) echo yes ;; *) echo no ;; esac), head moved=$([ "$pr_head" != "$HEAD_SHA" ] && echo yes || echo no)."

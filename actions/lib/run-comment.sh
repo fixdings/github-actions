@@ -24,13 +24,16 @@
 # The login claude-code-action posts and opens PRs as: the fixdings app, whose token the Claude
 # workflows hand it as `github_token`.
 CLAUDE_BOT='fixdings[bot]'
+# The GITHUB_TOKEN login, the other author the search accepts. The gate's no-comment message names
+# both, so it always lists exactly the logins searched.
+ACTIONS_BOT='github-actions[bot]'
 
 run_comment() {
   local comments
   comments=$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100${4:+&since=$4}") || return 1
-  printf '%s' "$comments" | jq -cs --arg run "$3" --arg since "$4" --arg bot "$CLAUDE_BOT" '
+  printf '%s' "$comments" | jq -cs --arg run "$3" --arg since "$4" --arg bot "$CLAUDE_BOT" --arg actionsbot "$ACTIONS_BOT" '
     add // []
-    | map(select((.user.login // "") == $bot or (.user.login // "") == "github-actions[bot]"))
+    | map(select((.user.login // "") == $bot or (.user.login // "") == $actionsbot))
     | map(select((.body // "") | test("actions/runs/" + $run + "([^0-9]|$)")))
     # Both timestamps are GitHub-generated ISO-8601 UTC of fixed width, so a string compare is a
     # chronological one.
@@ -64,7 +67,7 @@ finished_rounds() {
   local comments
   comments=$(gh api --paginate "repos/$1/issues/$2/comments?per_page=100") || return 1
   # Per line: CR and trailing whitespace dropped, fences toggle, as the verify step's awk reads it.
-  printf '%s' "$comments" | jq -s --arg bot "$CLAUDE_BOT" '
+  printf '%s' "$comments" | jq -s --arg bot "$CLAUDE_BOT" --arg actionsbot "$ACTIONS_BOT" '
     def finished:
       split("\n")
       | reduce (.[] | sub("\r$"; "") | sub("\\s+$"; "")) as $l ({fence: false, statuses: [], verdicts: []};
@@ -78,7 +81,7 @@ finished_rounds() {
         and ($r.statuses[0] | test("^Round [0-9]+ of [0-9]+ · VERDICT: (CLEAN|BLOCKING [1-9][0-9]*)$"))
         and ($r.statuses[0] | endswith(" · " + $r.verdicts[0]));
     add // []
-    | map(select((.user.login // "") == $bot or (.user.login // "") == "github-actions[bot]"))
+    | map(select((.user.login // "") == $bot or (.user.login // "") == $actionsbot))
     | map(select((.body // "") | test("actions/runs/[0-9]+")))
     | map(select((.body // "") | finished))
     | length'
