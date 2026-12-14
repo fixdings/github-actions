@@ -4,8 +4,9 @@ name: Claude Auto Merge
 # rounds (`watch-pr`) and gets no comment here: review.yml fails that run on purpose, and its own
 # comment already lists the findings. Every other outcome that is not a merge — a failed
 # or verdict-less review, a sensitive change, an edited review workflow, an outside author, a
-# human change request, a red check, a refused merge, a failed read — gets the `needs-human` label
-# and one comment opening `**Not merged: <token> — <prose>.**`, the line `watch-pr` reads. A
+# human change request, a red check, a refused merge (`conflict` when the base moved since the
+# review), a failed read — gets the `needs-human` label and one comment opening
+# `**Not merged: <token> — <prose>.**`, the line `watch-pr` reads. A
 # sensitive change, or an edited review workflow from a trusted author, with a clean review is
 # still approved at the reviewed commit, so a person can merge it where an approval is required.
 # A PR into `group/*` (a milestone group's branch, D-99) is decided and merged like one into the

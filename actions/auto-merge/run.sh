@@ -65,7 +65,7 @@ add // []
 | length'
 
 # The comment a stop posts: the opener `watch-pr` reads, the detail, and what the user
-# does about THIS reason. A token outside the five is a typo here, so it fails rather
+# does about THIS reason. A token outside the six is a typo here, so it fails rather
 # than post a comment no reader recognises.
 comment_body() {
   local todo
@@ -73,6 +73,7 @@ comment_body() {
     needs-human) todo="Review the listed paths or the author's change yourself; merge it, or push and play." ;;
     review-failed) todo="Open the review run (linked above); fix the cause and re-run it, then play. A re-run keeps the workflow version the run started with, so a failure a new release fixes needs a fresh run instead: push to the branch, or close and reopen the PR." ;;
     merge-refused) todo="Fix the named check or refusal, then play." ;;
+    conflict) todo="Merge the base in and push; an agent's watch does this itself, a hand-made PR needs you." ;;
     changes-requested) todo="Answer the reviewer's request, push, then play." ;;
     gate-error) todo="Re-run the gate run (linked above), or merge it yourself." ;;
     *) return 1 ;;
@@ -488,6 +489,31 @@ else
   merge_cmd=(gh pr merge "$PR" --squash --match-head-commit "$HEAD_SHA")
 fi
 if ! "${merge_cmd[@]}"; then
+  # 8b. Why. A base that moved since the review — another PR landed, and this head now
+  #     conflicts with it or is behind it — is `conflict`, not `merge-refused`: the author
+  #     merges the base in (an agent's watch does it itself). GitHub computes `mergeable`
+  #     lazily, so UNKNOWN is read again, a bounded few times. A failed read, or any other
+  #     state, is today's `merge-refused`. Both keep the label: a hand-made PR nobody
+  #     watches must not be missed.
+  state_tries=5
+  state_wait_seconds=3
+  state_try=1
+  mergeable=""
+  merge_status=""
+  while :; do
+    if ! merge_state=$(gh pr view "$PR" --json mergeable,mergeStateStatus --jq '[.mergeable, .mergeStateStatus] | @tsv'); then
+      mergeable=""; merge_status=""; break
+    fi
+    IFS=$'\t' read -r mergeable merge_status <<< "$merge_state"
+    if [ "$mergeable" != UNKNOWN ] || [ "$state_try" -ge "$state_tries" ]; then break; fi
+    state_try=$((state_try + 1))
+    sleep "$state_wait_seconds"
+  done
+  case "$mergeable:$merge_status" in
+    CONFLICTING:* | *:DIRTY | *:BEHIND)
+      needs_human conflict "the base moved since the review" "GitHub reads the PR as \`mergeable: $mergeable\`, \`mergeStateStatus: $merge_status\`: the base branch moved after the review, and this head now conflicts with it or is behind it. \`gh pr merge --squash --match-head-commit $HEAD_SHA\` failed — see the gate run: $gate_link.$approve_note"
+      exit 0 ;;
+  esac
   needs_human merge-refused "the merge was refused" "\`gh pr merge --squash --match-head-commit $HEAD_SHA\` failed — see the gate run: $gate_link.$approve_note"
   exit 0
 fi

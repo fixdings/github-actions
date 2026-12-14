@@ -1297,7 +1297,7 @@ test("the round step runs before the review and counts this PR's finished review
 // part that goes wrong silently (a stale run labelled, an edited workflow reported as a failed
 // review), is run here over fixtures rather than read off the YAML. `comment_body` is the comment
 // every stop posts; `REVIEWS_JQ` is the change-request reader.
-const STOP_TOKENS = ["needs-human", "review-failed", "merge-refused", "gate-error", "changes-requested"];
+const STOP_TOKENS = ["needs-human", "review-failed", "merge-refused", "conflict", "gate-error", "changes-requested"];
 const shellFn = (script, name) => {
   const m = new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, "m").exec(script);
   assert.ok(m, `could not extract the ${name} function — its spelling in the merge workflow changed`);
@@ -1451,7 +1451,7 @@ test("the gate's decision over fixtures: order, staleness first, no label for a 
   assert.equal(run({ hits: ".github/x.yml", author: "NONE" }), "needs-human outsider", "an outsider is never approved");
   assert.equal(run({ hits: ".github/x.yml", wf_changed: "yes" }), "needs-human workflow-approve", "an edited review workflow is reported first, still never merged");
   assert.equal(run({ verdicts: "VERDICT: BLOCKING 2" }), "skip blocking", "BLOCKING is the review rounds' to handle");
-  // Every outcome is merge, skip, or one of the five tokens.
+  // Every outcome is merge, skip, or one of the stop tokens.
   for (const over of [{ author: "NONE" }, { RUN_CONCLUSION: "failure" }, { changes: "2" }, { failed: "changed-files" }]) {
     assert.ok(STOP_TOKENS.includes(token(over)), `${run(over)} is not a § 4 token`);
   }
@@ -1510,6 +1510,8 @@ test("every needs-human comment opens with its token and says what to do (Req 2.
     // A re-run keeps the run's resolved workflow SHA, so a fixed release needs a fresh run (#34).
     "review-failed": /open the review run .*; fix the cause and re-run it, then play\. .*re-run keeps the workflow version.*push to the branch, or close and reopen the PR/i,
     "merge-refused": /fix the named check or refusal, then play/i,
+    // A base that moved since the review: the author's watch merges it in; a hand-made PR's author does.
+    "conflict": /^\*\*What to do:\*\* Merge the base in and push; an agent's watch does this itself, a hand-made PR needs you\.$/m,
     "changes-requested": /answer the reviewer's request, push, then play/i,
     "gate-error": /re-run the gate run .*, or merge it yourself/i,
   };
@@ -1521,8 +1523,8 @@ test("every needs-human comment opens with its token and says what to do (Req 2.
     assert.ok(lines.includes("the detail"), "the detail follows the opener");
     assert.match(r.out, TODO[tok], `${tok}'s what-to-do line`);
   }
-  assert.notEqual(runFn(body, 'comment_body needs_human "x" ""', {}).status, 0, "a token outside the five is refused, not posted");
-  // Every stop the script posts uses one of the five tokens.
+  assert.notEqual(runFn(body, 'comment_body needs_human "x" ""', {}).status, 0, "a token outside the six is refused, not posted");
+  // Every stop the script posts uses one of the six tokens.
   const calls = [...script.matchAll(/^\s*needs_human (\S+) /gm)].map((m) => m[1]);
   assert.ok(calls.length >= 8, `expected a needs_human call per stop, found ${calls.length}`);
   for (const c of calls) assert.ok(STOP_TOKENS.includes(c), `needs_human ${c} is not a § 4 token`);
@@ -1695,8 +1697,17 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     '      merge) [ -n "$FAKE_MERGE_FAIL" ] && { echo "gh: At least 1 approving review is required (HTTP 405)" >&2; exit 1; }; echo merged > "$FAKE_DIR/merged"; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/mergebody"; shift; done ;;',
     // 31 · step 10's base check: how many open PRs target the head branch.
     '      list) [ -n "$FAKE_BASED_FAIL" ] && { echo "gh: HTTP 502" >&2; exit 1; }; printf "%s\\n" "${FAKE_BASED:-0}" ;;',
-    // Step 9's read of the issues the PR closes: FAKE_LINKED is the PR's JSON.
     "      view)",
+    // Step 8b's read of why a merge was refused: the nth read answers FAKE_MERGE_STATE's nth
+    // line, and every read past the last line answers the last, as a state GitHub settled on.
+    '        case "$*" in *mergeable*)',
+    '          [ -n "$FAKE_STATE_FAIL" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }',
+    '          n=$(cat "$FAKE_DIR/statereads" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/statereads"',
+    '          line=$(printf "%s\\n" "$FAKE_MERGE_STATE" | sed -n "${n}p"); [ -n "$line" ] || line=$(printf "%s\\n" "$FAKE_MERGE_STATE" | tail -n 1)',
+    '          jq=""; while [ $# -gt 0 ]; do [ "$1" = --jq ] && jq=$2; shift; done',
+    '          printf "%s" "$line" | jq -r "$jq"; exit ;;',
+    "        esac",
+    // Step 9's read of the issues the PR closes: FAKE_LINKED is the PR's JSON.
     '        [ -n "$FAKE_LINKED_FAIL" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }',
     '        jq=""; while [ $# -gt 0 ]; do [ "$1" = --jq ] && jq=$2; shift; done',
     '        printf "%s" "$FAKE_LINKED" | jq -r "$jq" ;;',
@@ -1711,7 +1722,8 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   ].join("\n");
   const gate = ({ over = {}, fail = [], conclusion = "success", checks = "0", sensitive = "",
     checksJson = [{ name: "review", bucket: "pass" }], checksFail = "", checksJsonRc = "0",
-    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, delGone = false, repoPrivate = "", approveFail = false, mergeFail = false, dismissFail = false, gateBot = "" } = {}) => {
+    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, delGone = false, repoPrivate = "", approveFail = false, mergeFail = false, dismissFail = false, gateBot = "",
+    mergeState = [{ mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED" }], stateFail = false } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gate-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -1719,6 +1731,9 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
       // `timeout` is GNU coreutils (on the runner, not on macOS): record the limit, run the rest.
       writeFileSync(join(dir, "timeout"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$FAKE_DIR/timeouts"; shift; exec "$@"\n');
       chmodSync(join(dir, "timeout"), 0o755);
+      // Step 8b's wait between reads of an UNKNOWN merge state: recorded, not slept.
+      writeFileSync(join(dir, "sleep"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$FAKE_DIR/sleeps"\n');
+      chmodSync(join(dir, "sleep"), 0o755);
       mkdirSync(join(dir, "api"));
       for (const [url, v] of Object.entries({ ...base, ...over })) {
         if (v !== undefined) writeFileSync(join(dir, "api", key(url)), JSON.stringify(v));
@@ -1742,13 +1757,15 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
           HEAD_BRANCH: headBranch, REPO_PRIVATE: repoPrivate, FAKE_BASED: based, FAKE_BASED_FAIL: basedFail ? "1" : "",
           FAKE_APPROVE_FAIL: approveFail ? "1" : "", FAKE_MERGE_FAIL: mergeFail ? "1" : "",
           FAKE_DISMISS_FAIL: dismissFail ? "1" : "", GATE_BOT: gateBot,
+          FAKE_MERGE_STATE: mergeState.map((s) => JSON.stringify(s)).join("\n"), FAKE_STATE_FAIL: stateFail ? "1" : "",
         },
       });
       const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
       return { status: r.status, log: r.stdout + r.stderr, comment: read("comment"), labels: read("labels"),
         merged: read("merged") !== "", mergeBody: read("mergebody"), pwned: existsSync(join(dir, "pwned")), timeout: read("timeouts"), calls: read("calls"),
         closed: read("closed").split("\n").filter(Boolean), deleted: read("deleted").split("\n").filter(Boolean), issue: read("issue"),
-        approved: read("approved").split("\n").filter(Boolean), dismissed: read("dismissed").split("\n").filter(Boolean) };
+        approved: read("approved").split("\n").filter(Boolean), dismissed: read("dismissed").split("\n").filter(Boolean),
+        stateReads: Number(read("statereads") || 0), sleeps: read("sleeps").split("\n").filter(Boolean) };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1775,6 +1792,51 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   const refusedMerge = gate({ mergeFail: true });
   assert.ok(!refusedMerge.merged && !/approve pull requests/.test(refusedMerge.comment), "an approved PR's refusal does not blame the setting");
   assert.deepEqual(gate({ checks: "1", checksJson: [{ name: "lint", bucket: "fail" }] }).approved, [], "a stop approves nothing");
+
+  // Step 8b: a merge refused because the base moved since the review (another PR landed) is
+  // `conflict`, still labelled — a hand-made PR nobody watches must not be missed. GitHub computes
+  // `mergeable` lazily, so UNKNOWN is read again, a bounded few times, a short wait apart.
+  const MERGE_REFUSED_OPENER = "**Not merged: merge-refused — the merge was refused.**";
+  const CONFLICT_OPENER = "**Not merged: conflict — the base moved since the review.**";
+  const state = (mergeable, mergeStateStatus) => ({ mergeable, mergeStateStatus });
+  const stateTries = Number(script.match(/^\s*state_tries=(\d+)$/m)?.[1]);
+  const stateWait = script.match(/^\s*state_wait_seconds=(\d+)$/m)?.[1];
+  assert.ok(stateTries > 1 && (stateTries - 1) * Number(stateWait) <= 60, `a bounded, brief re-poll: ${stateTries} reads, ${stateWait}s apart`);
+  assert.doesNotMatch(clean.calls, /mergeable/, "a merge that went through reads no merge state");
+  for (const [what, mergeState] of [
+    ["a conflict", [state("CONFLICTING", "DIRTY")]],
+    ["a head behind a base that must be up to date", [state("MERGEABLE", "BEHIND")]],
+    ["a conflict GitHub computed on a later read", [state("UNKNOWN", "UNKNOWN"), state("UNKNOWN", "UNKNOWN"), state("CONFLICTING", "DIRTY")]],
+  ]) {
+    const r = gate({ mergeFail: true, mergeState });
+    assert.equal(r.status, 0, r.log);
+    assert.ok(!r.merged && r.labels, `${what} keeps the needs-human label:\n${r.log}`);
+    assert.equal(r.comment.split("\n")[0], CONFLICT_OPENER, `${what}:\n${r.comment}`);
+    const { mergeable, mergeStateStatus } = mergeState.at(-1);
+    assert.ok(r.comment.includes(`\`mergeable: ${mergeable}\`, \`mergeStateStatus: ${mergeStateStatus}\``), `the comment names the state read:\n${r.comment}`);
+    assert.match(r.comment, /^\*\*What to do:\*\* Merge the base in and push; an agent's watch does this itself, a hand-made PR needs you\.$/m);
+    assert.ok(r.comment.includes("actions/runs/123"), "the comment links the gate run");
+    assert.equal(r.stateReads, mergeState.length, `read again only while UNKNOWN:\n${r.calls}`);
+    assert.deepEqual(r.sleeps, Array(mergeState.length - 1).fill(stateWait), "a wait between reads, none after the last");
+  }
+  // UNKNOWN for good: the reads stop at their bound, and it stays merge-refused.
+  const unknown = gate({ mergeFail: true, mergeState: [state("UNKNOWN", "UNKNOWN")] });
+  assert.equal(unknown.comment.split("\n")[0], MERGE_REFUSED_OPENER, unknown.comment);
+  assert.ok(unknown.labels && !unknown.merged, unknown.log);
+  assert.equal(unknown.stateReads, stateTries, "the re-poll is bounded");
+  assert.deepEqual(unknown.sleeps, Array(stateTries - 1).fill(stateWait));
+  // Any other refusal, or a failed read, is today's merge-refused, unchanged.
+  for (const [what, opts] of [
+    ["a blocked merge", { mergeState: [state("MERGEABLE", "BLOCKED")] }],
+    ["a clean state the merge still refused (unsigned commits, say)", { mergeState: [state("MERGEABLE", "CLEAN")] }],
+    ["a failed state read", { stateFail: true }],
+  ]) {
+    const r = gate({ mergeFail: true, ...opts });
+    assert.equal(r.status, 0, r.log);
+    assert.equal(r.comment.split("\n")[0], MERGE_REFUSED_OPENER, `${what}:\n${r.comment}`);
+    assert.match(r.comment, /^\*\*What to do:\*\* Fix the named check or refusal, then play\.$/m);
+    assert.ok(r.labels && !r.merged && r.sleeps.length === 0, `${what}:\n${r.log}`);
+  }
 
   // The gate's approval of an older commit is dismissed whatever it decides about the head —
   // a stop, a BLOCKING skip, or a merge — but never by a stale run, whose HEAD_SHA is not the head.
