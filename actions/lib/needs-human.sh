@@ -14,8 +14,15 @@ label_needs_human() {
 }
 
 # unlabel_needs_human PR LABELS_JSON — takes the label off a PR that carries it, LABELS_JSON being
-# the PR's label names as a JSON array (the event's). Never fails: a left label is a warning.
+# the PR's label names as a JSON array (the event's). Never fails: a left label is a warning. A
+# 404 means the label went since the event (watch-pr or a person took it off): nothing to do.
 unlabel_needs_human() {
   printf '%s' "$2" | jq -e --arg l "$NEEDS_HUMAN_LABEL" 'index($l) != null' > /dev/null 2>&1 || return 0
-  gh pr edit "$1" --remove-label "$NEEDS_HUMAN_LABEL" > /dev/null || echo "::warning::Could not remove $NEEDS_HUMAN_LABEL from PR #$1."
+  local err
+  if ! err=$(gh api -X DELETE "repos/$GH_REPO/issues/$1/labels/$NEEDS_HUMAN_LABEL" 2>&1 > /dev/null); then
+    case "$err" in
+      *'HTTP 404'*) echo "PR #$1 no longer carries $NEEDS_HUMAN_LABEL." ;;
+      *) echo "::warning::Could not remove $NEEDS_HUMAN_LABEL from PR #$1: $err" ;;
+    esac
+  fi
 }

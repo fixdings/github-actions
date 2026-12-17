@@ -2231,6 +2231,8 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
     '    while [ $# -gt 0 ]; do case "$1" in --paginate) paged=1 ;; --jq) jq=$2; shift ;; -X) method=$2; shift ;; -F) fields="$fields $2"; shift ;; *) url=$1 ;; esac; shift; done',
     // Step 5's milestone: recorded, or refused when FAKE_PATCH_FAIL is set.
     '    if [ "$method" = PATCH ]; then [ -n "$FAKE_PATCH_FAIL" ] && { echo "gh: HTTP 422" >&2; exit 1; }; echo "$url$fields" >> "$FAKE_DIR/patched"; exit 0; fi',
+    // Step 0's label removal: done, or refused with FAKE_UNLABEL_FAIL's message.
+    '    if [ "$method" = DELETE ]; then [ -n "$FAKE_UNLABEL_FAIL" ] && { echo "$FAKE_UNLABEL_FAIL" >&2; exit 1; }; exit 0; fi',
     "    f=\"$FAKE_DIR/api/$(printf '%s' \"$url\" | tr -c 'A-Za-z0-9' '_')\"",
     '    [ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }',
     '    if [ -n "$jq" ]; then exec jq -r "$jq" "$f"; else cat "$f"; fi ;;',
@@ -2242,7 +2244,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
     "  pr) ;;",
     "esac",
   ].join("\n");
-  const run = ({ over = {}, issues = [], issueFail = false, milestone = "", patchFail = false, labels = [] } = {}) => {
+  const run = ({ over = {}, issues = [], issueFail = false, milestone = "", patchFail = false, labels = [], unlabelFail = "" } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "followups-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -2256,7 +2258,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
         env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, GITHUB_ACTION_PATH: actionPath("followups"), TMPDIR: dir,
           GH_TOKEN: "x", GH_REPO: "o/r", PR: "7", HEAD_BRANCH: "feat&x",
           FAKE_ISSUES: JSON.stringify(issues), FAKE_ISSUE_FAIL: issueFail ? "1" : "", MILESTONE: milestone, FAKE_PATCH_FAIL: patchFail ? "1" : "",
-          LABELS: JSON.stringify(labels) },
+          LABELS: JSON.stringify(labels), FAKE_UNLABEL_FAIL: unlabelFail },
       });
       const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
       return { status: r.status, log: r.stdout + r.stderr, calls: read("calls"), issue: read("issue"), patched: read("patched") };
@@ -2316,7 +2318,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
 
   // A merged PR loses the `needs-human` a stop left, whatever else the run does; one without it
   // costs no call.
-  const UNLABEL = /^pr edit 7 --remove-label needs-human$/m;
+  const UNLABEL = /^api -X DELETE repos\/o\/r\/issues\/7\/labels\/needs-human$/m;
   assert.doesNotMatch(filed.calls, UNLABEL, "no label, no call");
   for (const [what, r] of [
     ["filed", run({ labels: ["bug", "needs-human"] })],
@@ -2327,6 +2329,16 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
     assert.match(r.calls, UNLABEL, `${what}: takes needs-human off`);
   }
   assert.doesNotMatch(run({ labels: ["needs-humans"] }).calls, UNLABEL, "only the exact label");
+  // Gone since the event (a 404): no warning, and the run goes on. Any other refusal is a warning.
+  const gone = run({ labels: ["needs-human"], unlabelFail: "gh: Label does not exist (HTTP 404)" });
+  assert.equal(gone.status, 0, gone.log);
+  assert.match(gone.log, /PR #7 no longer carries needs-human\./);
+  assert.doesNotMatch(gone.log, /::warning::/);
+  assert.match(gone.calls, /issue create/, "still files");
+  const denied = run({ labels: ["needs-human"], unlabelFail: "gh: Resource not accessible by integration (HTTP 403)" });
+  assert.equal(denied.status, 0, denied.log);
+  assert.match(denied.log, /::warning::Could not remove needs-human from PR #7: gh: Resource not accessible by integration \(HTTP 403\)/);
+  assert.match(denied.calls, /issue create/, "still files");
 });
 
 // dependabot-failures.yml: a failed run on an open Dependabot PR becomes one issue, which the
