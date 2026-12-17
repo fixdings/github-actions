@@ -23,6 +23,10 @@ on:
 
 jobs:
   review:
+    # A draft is not reviewed: no round is spent until the PR is ready. The caller's
+    # `ready_for_review` starts round 1. The skipped run's conclusion is `skipped`, which the
+    # fixer and the gate both ignore.
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     permissions:
       # github.token only (the checkouts, the github_ci MCP server and the verify step's reads).
@@ -168,8 +172,8 @@ jobs:
           # prose: the five review dimensions, the 0-100 confidence scale (floored at 75 — see
           # the prompt, which says why the plugin's own 80 ships nothing but 100s),
           # the false-positive list, the CLAUDE.md double-check and the permalink format.
-          # Deliberately NOT ported: its eligibility skips (closed/draft/trivial/already
-          # reviewed) and its silence when nothing scores 80, both of which leave the verify
+          # Deliberately NOT ported: its eligibility skips (closed/trivial/already reviewed;
+          # the draft skip is the job's `if` above, which skips the whole run) and its silence when nothing scores 80, both of which leave the verify
           # step reporting UNREVIEWED; its parallel-agent fan-out, which kills a one-shot run;
           # its `## Code review` heading, which the verify step does not parse; and its "never
           # run the tests", since `Bash(npm test*)` is granted precisely so a finding can be

@@ -176,7 +176,8 @@ test("the check holds the callers' pin to the major the PR releases", () => {
 
 test("the release check runs on every PR change, the title included", () => {
   const src = repoFile(".github/workflows/release-check.yml");
-  assert.match(src, /^ {4}types: \[opened, synchronize, reopened, edited\]$/m, "`edited` re-runs it after a title fix");
+  assert.match(src, /^ {4}types: \[opened, synchronize, reopened, edited, ready_for_review\]$/m,
+    "`edited` re-runs it after a title fix, `ready_for_review` after the draft skip");
   assert.match(src, /^permissions:\n {2}contents: read\n/m, "it reads, nothing more");
   assert.match(src, /fetch-depth: 0/, "the release tag is needed to compare against");
   assert.match(src, /PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}\n\s*run: node scripts\/breaking-changes\.mjs/,
