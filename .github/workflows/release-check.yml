@@ -1,18 +1,20 @@
 ## Every merge that changes something a caller runs releases, and the PR title picks the bump
 ## (see release.yml). This fails a PR whose change would break installed callers — a reusable workflow removed or renamed, an input or
 ## secret removed or newly required, a job permission added — when its title has no `!`.
-## `edited` re-runs it when only the title changes. This repo's only; nothing calls it.
+## `edited` re-runs it when only the title changes. Drafts are skipped; `ready_for_review` runs
+## it. This repo's only; nothing calls it.
 name: Release check
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
   breaking:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

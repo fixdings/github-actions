@@ -63,6 +63,18 @@ test("the Claude tag workflow runs only for a comment that says @claude", () => 
   assert.doesNotMatch(src, /label_trigger:/, "label_trigger outlived the label triggers");
 });
 
+// A draft spends no round. The caller's `ready_for_review` trigger starts round 1 instead.
+test("the review, CI and the release check skip a draft PR", () => {
+  const skip = /^ {4}if: \$\{\{ !github\.event\.pull_request\.draft \}\}$/m;
+  for (const wf of [REVIEW_WF, ".github/workflows/ci.yml", ".github/workflows/release-check.yml"]) {
+    const src = readWorkflow(wf);
+    assert.match(src, skip, `${wf} runs on a draft`);
+    if (wf !== REVIEW_WF) assert.match(src, /^ {4}types: \[.*\bready_for_review\b.*\]$/m, `${wf} never runs once a draft is ready`);
+  }
+  assert.match(readWorkflow("callers/claude-code-review.yml"), /^ {4}types: \[.*\bready_for_review\b.*\]$/m,
+    "the review caller never reviews a draft once it is ready");
+});
+
 test("every Claude workflow keeps --allowedTools as the ceiling, out of auto mode", () => {
   // The action defaults to `--permission-mode auto` unless allowed_bots is set
   // (src/modes/permission-mode.ts), and auto lets a classifier run what no rule covers: a tag
