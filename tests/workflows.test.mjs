@@ -2242,7 +2242,7 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
     "  pr) ;;",
     "esac",
   ].join("\n");
-  const run = ({ over = {}, issues = [], issueFail = false, milestone = "", patchFail = false } = {}) => {
+  const run = ({ over = {}, issues = [], issueFail = false, milestone = "", patchFail = false, labels = [] } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "followups-"));
     try {
       writeFileSync(join(dir, "gh"), fakeGh);
@@ -2255,7 +2255,8 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
         input: actionScript("followups"), encoding: "utf8", cwd: dir,
         env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, GITHUB_ACTION_PATH: actionPath("followups"), TMPDIR: dir,
           GH_TOKEN: "x", GH_REPO: "o/r", PR: "7", HEAD_BRANCH: "feat&x",
-          FAKE_ISSUES: JSON.stringify(issues), FAKE_ISSUE_FAIL: issueFail ? "1" : "", MILESTONE: milestone, FAKE_PATCH_FAIL: patchFail ? "1" : "" },
+          FAKE_ISSUES: JSON.stringify(issues), FAKE_ISSUE_FAIL: issueFail ? "1" : "", MILESTONE: milestone, FAKE_PATCH_FAIL: patchFail ? "1" : "",
+          LABELS: JSON.stringify(labels) },
       });
       const read = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "");
       return { status: r.status, log: r.stdout + r.stderr, calls: read("calls"), issue: read("issue"), patched: read("patched") };
@@ -2312,6 +2313,20 @@ test("the follow-ups workflow runs only on a merge and files the last review's f
   const refused = run({ issueFail: true });
   assert.notEqual(refused.status, 0, refused.log);
   assert.doesNotMatch(refused.calls, /pr comment/);
+
+  // A merged PR loses the `needs-human` a stop left, whatever else the run does; one without it
+  // costs no call.
+  const UNLABEL = /^pr edit 7 --remove-label needs-human$/m;
+  assert.doesNotMatch(filed.calls, UNLABEL, "no label, no call");
+  for (const [what, r] of [
+    ["filed", run({ labels: ["bug", "needs-human"] })],
+    ["already filed", run({ labels: ["needs-human"], issues: [{ title: "Review follow-ups from #7", url: "https://github.com/o/r/issues/900" }] })],
+    ["unreviewed", run({ labels: ["needs-human"], over: { [RUNS]: { workflow_runs: [] } } })],
+  ]) {
+    assert.equal(r.status, 0, r.log);
+    assert.match(r.calls, UNLABEL, `${what}: takes needs-human off`);
+  }
+  assert.doesNotMatch(run({ labels: ["needs-humans"] }).calls, UNLABEL, "only the exact label");
 });
 
 // dependabot-failures.yml: a failed run on an open Dependabot PR becomes one issue, which the
