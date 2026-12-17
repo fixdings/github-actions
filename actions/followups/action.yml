@@ -1,5 +1,5 @@
 name: File the review's follow-ups
-description: Files the findings a merged PR's last review left open as one issue, and links it on the PR.
+description: Files the findings a merged PR's last review left open as one issue, and links it on the PR. Takes the needs-human label off first.
 inputs:
   token:
     description: The fixdings app token the step reads and writes with.
@@ -14,4 +14,5 @@ runs:
         PR: ${{ github.event.pull_request.number }}
         HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
         MILESTONE: ${{ github.event.pull_request.milestone.number }}
+        LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"

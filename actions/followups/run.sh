@@ -6,6 +6,11 @@
 set -eo pipefail
 # Shared with the other actions: actions/lib/, in the same sparse checkout.
 . "$GITHUB_ACTION_PATH/../lib/run-comment.sh"
+. "$GITHUB_ACTION_PATH/../lib/needs-human.sh"
+
+# 0. A merged PR waits on no one: take off the `needs-human` a stop left, whoever merged it. First,
+#    so every exit below has done it.
+unlabel_needs_human "$PR" "$LABELS"
 
 # The review caller's path, the interface the fixer and the gate pin too.
 REVIEW_WORKFLOW_FILE='claude-code-review.yml'
