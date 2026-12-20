@@ -19,8 +19,9 @@ GATE_APPROVAL_PREFIX='The Claude review of '
 # Entries: a trailing `/` is a directory prefix, no `/` is a file name at any depth,
 # anything else an exact path, a leading `!` an exception. A path is sensitive when a
 # plain entry matches it and no exception does. The default adds the claude-code-action
-# restore set (`.mcp.json` … `.husky/`), files that run code or instruct Claude.
-sensitive="${REVIEW_SENSITIVE_PATHS:-.github/ .claude/ !.claude/specs/ CLAUDE.md CLAUDE.local.md .mcp.json .claude.json .gitmodules .ripgreprc .husky/}"
+# restore set (`.mcp.json` … `.husky/`), files that run code or instruct Claude, and the
+# devcontainer config, which sets the firewall, mounts and tokens an agent inside it gets.
+sensitive="${REVIEW_SENSITIVE_PATHS:-.github/ .claude/ !.claude/specs/ .devcontainer/ .devcontainer.json CLAUDE.md CLAUDE.local.md .mcp.json .claude.json .gitmodules .ripgreprc .husky/}"
 
 # No apostrophe inside any of these programs: each is one single-quoted shell word.
 SENSITIVE_AWK='

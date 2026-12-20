@@ -993,6 +993,10 @@ test("the merge workflow's sensitive-path matcher", () => {
     ".husky/pre-commit", ".mcp.json", "CLAUDE.local.md"]);
   assert.deepEqual(hits([".claude/specs/20/tasks.md", "cli/setup.mjs", "README.md", ".claudeignore", "x/.github"]), [],
     "spec files, ordinary code, and look-alike names are not sensitive");
+  assert.deepEqual(hits([".devcontainer/devcontainer.json", ".devcontainer/api/Dockerfile", ".devcontainer.json",
+    ".devcontainer-notes.md", "docs/devcontainer.json"]),
+    [".devcontainer/devcontainer.json", ".devcontainer/api/Dockerfile", ".devcontainer.json"],
+    "the files that decide the next container's firewall, mounts and tokens are sensitive");
   assert.deepEqual(hits(["a/b.txt", "a/c.txt", "b.txt"], "a/ !a/c.txt"), ["a/b.txt"], "an exception wins over a match");
   assert.deepEqual(hits(["src/x.js", "x.js"], "src/x.js"), ["src/x.js"], "an entry with a slash is an exact path");
 });
