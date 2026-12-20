@@ -982,9 +982,12 @@ test("the merge workflow pins the review workflow's path and merges only the rev
 test("the merge workflow's sensitive-path matcher", () => {
   const script = mergeScript();
   const prog = shellVar(script, "SENSITIVE_AWK");
-  const list = script.match(/REVIEW_SENSITIVE_PATHS:-([^}]*)\}/)[1];
+  const builtin = script.match(/^builtin_sensitive='([^']*)'$/m)?.[1];
+  assert.ok(builtin, "no `builtin_sensitive=` list in the merge workflow");
+  assert.match(script, /^sensitive="\$\{REVIEW_SENSITIVE_PATHS:-@default\}"$/m, "unset means the built-in list");
+  const list = "@default";
   const hits = (paths, l = list) => {
-    const r = spawnSync("awk", ["-v", `list=${l}`, prog], { input: paths.join("\n") + "\n", encoding: "utf8" });
+    const r = spawnSync("awk", ["-v", `list=${l}`, "-v", `builtin=${builtin}`, prog], { input: paths.join("\n") + "\n", encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.split("\n").filter(Boolean);
   };
@@ -997,6 +1000,17 @@ test("the merge workflow's sensitive-path matcher", () => {
     ".devcontainer-notes.md", "docs/devcontainer.json"]),
     [".devcontainer/devcontainer.json", ".devcontainer/api/Dockerfile", ".devcontainer.json"],
     "the files that decide the next container's firewall, mounts and tokens are sensitive");
+  assert.deepEqual(hits(["apps/web/.devcontainer/devcontainer.json", "apps/web/.devcontainer/compose.yaml",
+    "apps/web/.devcontainer.json", "apps/web/x.devcontainer/a", "apps/web/.devcontainers/a"]),
+    ["apps/web/.devcontainer/devcontainer.json", "apps/web/.devcontainer/compose.yaml", "apps/web/.devcontainer.json"],
+    "a sub-folder's devcontainer config is one too, for a person who opens that folder");
+  assert.deepEqual(hits(["a/b/c.txt", "b/c.txt", "x/ab/c.txt", "b.txt"], "**/b/"), ["a/b/c.txt", "b/c.txt"],
+    "**/dir/ is a directory of that name at any depth, the root included");
+  assert.deepEqual(hits(["docker/dev.Dockerfile", ".github/x.yml", ".claude/specs/x.md", "src/a.js"], "@default docker/"),
+    ["docker/dev.Dockerfile", ".github/x.yml"], "@default adds the built-in list, its exceptions included");
+  assert.deepEqual(hits([".github/x.yml", ".husky/pre-commit"], "@default !.husky/"), [".github/x.yml"],
+    "an exception narrows the built-in list");
+  assert.deepEqual(hits([".github/x.yml", "infra/a.tf"], "infra/"), ["infra/a.tf"], "a list without @default replaces it");
   assert.deepEqual(hits(["a/b.txt", "a/c.txt", "b.txt"], "a/ !a/c.txt"), ["a/b.txt"], "an exception wins over a match");
   assert.deepEqual(hits(["src/x.js", "x.js"], "src/x.js"), ["src/x.js"], "an entry with a slash is an exact path");
 });
@@ -2024,6 +2038,10 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   const wfFailed = gate({ conclusion: "failure", over: files([{ filename: WF, status: "modified" }]), sensitive: "docs/" });
   assert.deepEqual(wfFailed.approved, [], "a failed review of an edited review workflow approves nothing");
   assert.match(wfFailed.comment, /The review run failed, so the change is unreviewed and the gate approved nothing: re-run it first \(https:\/\/github\.com\/o\/r\/actions\/runs\/\d+\)/);
+  // The repo variable's `@default` keeps the built-in list as the gate runs it.
+  const added = gate({ over: files([{ filename: "apps/web/.devcontainer/Dockerfile", status: "modified" }]), sensitive: "@default docker/" });
+  assert.match(added.comment, /^\*\*Not merged: needs-human — it changes sensitive paths/);
+  assert.ok(!added.merged && added.comment.includes("apps/web/.devcontainer/Dockerfile"), `@default holds a nested devcontainer:\n${added.log}`);
   // Renaming a sensitive file away is a change to it.
   const away = gate({ over: files([{ filename: "docs/x.md", previous_filename: ".claude/rules/x.md", status: "renamed" }]) });
   assert.match(away.comment, /^\*\*Not merged: needs-human — it changes sensitive paths/);

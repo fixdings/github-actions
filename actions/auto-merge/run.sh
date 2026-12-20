@@ -16,22 +16,34 @@ TOKEN_BOT='github-actions[bot]'
 GATE_BOT="${GATE_BOT:-$TOKEN_BOT}"
 GATE_APPROVAL_PREFIX='The Claude review of '
 
-# Entries: a trailing `/` is a directory prefix, no `/` is a file name at any depth,
-# anything else an exact path, a leading `!` an exception. A path is sensitive when a
-# plain entry matches it and no exception does. The default adds the claude-code-action
-# restore set (`.mcp.json` … `.husky/`), files that run code or instruct Claude, and the
-# devcontainer config, which sets the firewall, mounts and tokens an agent inside it gets.
-sensitive="${REVIEW_SENSITIVE_PATHS:-.github/ .claude/ !.claude/specs/ .devcontainer/ .devcontainer.json CLAUDE.md CLAUDE.local.md .mcp.json .claude.json .gitmodules .ripgreprc .husky/}"
+# Entries: a trailing `/` is a directory prefix, `**/dir/` a directory of that name at any
+# depth, no `/` is a file name at any depth, anything else an exact path, a leading `!` an
+# exception, and `@default` the built-in list, so a repo adds paths without copying it. A
+# path is sensitive when a plain entry matches it and no exception does. The built-in list
+# adds the claude-code-action restore set (`.mcp.json` … `.husky/`), files that run code or
+# instruct Claude, and the devcontainer config, which sets the firewall, mounts and tokens an
+# agent inside it gets — at any depth, for a person who opens a sub-folder. A file the config
+# names outside it (a root Dockerfile or compose file, an env file, a script a lifecycle
+# command runs) is the repo's to add: those are free-form paths and commands, not parsed here.
+builtin_sensitive='.github/ .claude/ !.claude/specs/ **/.devcontainer/ .devcontainer.json CLAUDE.md CLAUDE.local.md .mcp.json .claude.json .gitmodules .ripgreprc .husky/'
+sensitive="${REVIEW_SENSITIVE_PATHS:-@default}"
 
 # No apostrophe inside any of these programs: each is one single-quoted shell word.
 SENSITIVE_AWK='
-BEGIN { n = split(list, e, " ") }
+BEGIN {
+  r = split(list, raw, " "); k = split(builtin, b, " "); n = 0
+  for (i = 1; i <= r; i++) {
+    if (raw[i] == "@default") { for (j = 1; j <= k; j++) e[++n] = b[j] }
+    else e[++n] = raw[i]
+  }
+}
 {
   path = $0; base = path; sub(/.*\//, "", base); hit = 0; ex = 0
   for (i = 1; i <= n; i++) {
     p = e[i]; neg = 0
     if (substr(p, 1, 1) == "!") { neg = 1; p = substr(p, 2) }
-    if (p ~ /\/$/) m = (index(path, p) == 1)
+    if (substr(p, 1, 3) == "**/" && p ~ /\/$/) m = (index("/" path, substr(p, 3)) > 0)
+    else if (p ~ /\/$/) m = (index(path, p) == 1)
     else if (index(p, "/") == 0) m = (base == p)
     else m = (path == p)
     if (m) { if (neg) ex = 1; else hit = 1 }
@@ -293,7 +305,7 @@ if printf '%s\n' "$files" | grep -qxF -- "$REVIEW_WORKFLOW"; then wf_changed=yes
 
 # 4. Sensitive paths, judged from THIS file's list — the default branch's copy — not
 #    from the PR.
-hits=$(printf '%s\n' "$files" | awk -v list="$sensitive" "$SENSITIVE_AWK")
+hits=$(printf '%s\n' "$files" | awk -v list="$sensitive" -v builtin="$builtin_sensitive" "$SENSITIVE_AWK")
 
 # 5. Human change requests.
 reviews=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews?per_page=100") || fail reviews
