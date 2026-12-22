@@ -1734,7 +1734,10 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     // Step 8b's read of why a merge was refused: the nth read answers FAKE_MERGE_STATE's nth
     // line, and every read past the last line answers the last, as a state GitHub settled on.
     // A retry's read of whether the failed merge went through after all.
-    '        case "$*" in *"--json state"*) printf "%s\\n" "${FAKE_PR_STATE:-OPEN}"; exit ;; esac',
+    // FAKE_PR_STATE: the nth state read answers its nth line, and every read past the last answers the last.
+    '        case "$*" in *"--json state"*) n=$(cat "$FAKE_DIR/prstatereads" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/prstatereads"',
+    '          line=$(printf "%s\\n" "${FAKE_PR_STATE:-OPEN}" | sed -n "${n}p"); [ -n "$line" ] || line=$(printf "%s\\n" "${FAKE_PR_STATE:-OPEN}" | tail -n 1)',
+    '          printf "%s\\n" "$line"; exit ;; esac',
     '        case "$*" in *mergeable*)',
     '          [ -n "$FAKE_STATE_FAIL" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }',
     '          n=$(cat "$FAKE_DIR/statereads" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/statereads"',
@@ -1887,6 +1890,11 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   assert.deepEqual(retried.sleeps, waits.slice(0, 2), "a growing wait between tries");
   const mergedAnyway = gate({ mergeErrors: [GRAPHQL], prState: "MERGED" });
   assert.ok(!mergedAnyway.labels && !mergedAnyway.comment && mergedAnyway.mergeCalls === 1, `a failed call that merged is not a refusal, nor retried:\n${mergedAnyway.log}`);
+  // The last try may have merged too (a timeout after the write): the state is read once more before the refusal.
+  const lastTryMerged = gate({ mergeErrors: Array(mergeTries).fill(GRAPHQL), prState: [...Array(mergeTries - 1).fill("OPEN"), "MERGED"].join("\n") });
+  assert.ok(lastTryMerged.status === 0 && !lastTryMerged.labels && !lastTryMerged.comment, `a last try that merged is not a refusal:\n${lastTryMerged.log}`);
+  assert.equal(lastTryMerged.mergeCalls, mergeTries);
+  assert.match(lastTryMerged.log, /Merged PR #7/);
   for (const error of [GRAPHQL, "gh: Server Error (HTTP 503)", "gh: API rate limit exceeded (HTTP 403)", "gh: You have exceeded a secondary rate limit (HTTP 403)",
     "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host", "gh: Request timed out"]) {
     const r = gate({ mergeErrors: Array(mergeTries).fill(error) });
