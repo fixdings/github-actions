@@ -1724,12 +1724,17 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     '        case "$*" in *--watch*) exit "${FAKE_CHECKS:-0}" ;; esac',
     '        [ -n "$FAKE_CHECKS_FAIL" ] && { echo "$FAKE_CHECKS_FAIL" >&2; exit 1; }',
     '        printf "%s" "$FAKE_CHECKS_JSON"; exit "${FAKE_CHECKS_JSON_RC:-0}" ;;',
-    '      merge) [ -n "$FAKE_MERGE_FAIL" ] && { echo "gh: At least 1 approving review is required (HTTP 405)" >&2; exit 1; }; echo merged > "$FAKE_DIR/merged"; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/mergebody"; shift; done ;;',
+    // FAKE_MERGE_ERRS: the nth merge call fails with its nth line, and one past the last succeeds.
+    '      merge) n=$(cat "$FAKE_DIR/mergecalls" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/mergecalls"',
+    '        err=$(printf "%s\\n" "$FAKE_MERGE_ERRS" | sed -n "${n}p"); [ -n "$FAKE_MERGE_ERRS" ] && [ -n "$err" ] && { echo "$err" >&2; exit 1; }',
+    '        [ -n "$FAKE_MERGE_FAIL" ] && { echo "gh: At least 1 approving review is required (HTTP 405)" >&2; exit 1; }; echo merged > "$FAKE_DIR/merged"; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/mergebody"; shift; done ;;',
     // 31 · step 10's base check: how many open PRs target the head branch.
     '      list) [ -n "$FAKE_BASED_FAIL" ] && { echo "gh: HTTP 502" >&2; exit 1; }; printf "%s\\n" "${FAKE_BASED:-0}" ;;',
     "      view)",
     // Step 8b's read of why a merge was refused: the nth read answers FAKE_MERGE_STATE's nth
     // line, and every read past the last line answers the last, as a state GitHub settled on.
+    // A retry's read of whether the failed merge went through after all.
+    '        case "$*" in *"--json state"*) printf "%s\\n" "${FAKE_PR_STATE:-OPEN}"; exit ;; esac',
     '        case "$*" in *mergeable*)',
     '          [ -n "$FAKE_STATE_FAIL" ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }',
     '          n=$(cat "$FAKE_DIR/statereads" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_DIR/statereads"',
@@ -1752,7 +1757,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
   ].join("\n");
   const gate = ({ over = {}, fail = [], conclusion = "success", checks = "0", sensitive = "",
     checksJson = [{ name: "review", bucket: "pass" }], checksFail = "", checksJsonRc = "0",
-    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, delGone = false, repoPrivate = "", approveFail = false, mergeFail = false, dismissFail = false, gateBot = "",
+    linked = [], linkedFail = false, closeFail = "", headBranch = "spec/30-x", based = "0", basedFail = false, delFail = false, delGone = false, repoPrivate = "", approveFail = false, mergeFail = false, mergeErrors = [], prState = "OPEN", dismissFail = false, gateBot = "",
     mergeState = [{ mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED" }], stateFail = false } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gate-"));
     try {
@@ -1786,6 +1791,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
           FAKE_LINKED_FAIL: linkedFail ? "1" : "", FAKE_CLOSE_FAIL: closeFail,
           HEAD_BRANCH: headBranch, REPO_PRIVATE: repoPrivate, FAKE_BASED: based, FAKE_BASED_FAIL: basedFail ? "1" : "",
           FAKE_APPROVE_FAIL: approveFail ? "1" : "", FAKE_MERGE_FAIL: mergeFail ? "1" : "",
+          FAKE_MERGE_ERRS: mergeErrors.join("\n"), FAKE_PR_STATE: prState,
           FAKE_DISMISS_FAIL: dismissFail ? "1" : "", GATE_BOT: gateBot,
           FAKE_MERGE_STATE: mergeState.map((s) => JSON.stringify(s)).join("\n"), FAKE_STATE_FAIL: stateFail ? "1" : "",
         },
@@ -1795,7 +1801,7 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
         merged: read("merged") !== "", mergeBody: read("mergebody"), pwned: existsSync(join(dir, "pwned")), timeout: read("timeouts"), calls: read("calls"),
         closed: read("closed").split("\n").filter(Boolean), deleted: read("deleted").split("\n").filter(Boolean), issue: read("issue"),
         approved: read("approved").split("\n").filter(Boolean), dismissed: read("dismissed").split("\n").filter(Boolean),
-        stateReads: Number(read("statereads") || 0), sleeps: read("sleeps").split("\n").filter(Boolean) };
+        stateReads: Number(read("statereads") || 0), mergeCalls: Number(read("mergecalls") || 0), sleeps: read("sleeps").split("\n").filter(Boolean) };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1866,6 +1872,37 @@ test("the gate end to end against a fake gh (Req 2.8, 2.10, 2.12)", () => {
     assert.equal(r.comment.split("\n")[0], MERGE_REFUSED_OPENER, `${what}:\n${r.comment}`);
     assert.match(r.comment, /^\*\*What to do:\*\* Fix the named check or refusal, then play\.$/m);
     assert.ok(r.labels && !r.merged && r.sleeps.length === 0, `${what}:\n${r.log}`);
+  }
+
+  // A transient GitHub failure of the merge call is retried, a bounded few times with a growing
+  // wait; a real refusal is not. After the last try it is today's merge-refused, naming the error.
+  const mergeTries = Number(script.match(/^merge_tries=(\d+)$/m)?.[1]);
+  const mergeWait = Number(script.match(/^merge_wait_seconds=(\d+)$/m)?.[1]);
+  const waits = Array.from({ length: mergeTries - 1 }, (_, i) => String(mergeWait * (i + 1)));
+  assert.ok(mergeTries >= 2 && waits.reduce((a, w) => a + Number(w), 0) <= 30, `a bounded retry: ${mergeTries} tries, waits ${waits}`);
+  const GRAPHQL = "GraphQL: Something went wrong while executing your query on 2026-12-21T00:16:32Z. Please include `3080:DF9E0` when reporting this issue.";
+  const retried = gate({ mergeErrors: [GRAPHQL, "gh: Server Error (HTTP 502)"] });
+  assert.ok(retried.merged && !retried.comment && !retried.labels, `a transient merge failure is retried and merges:\n${retried.log}`);
+  assert.equal(retried.mergeCalls, 3);
+  assert.deepEqual(retried.sleeps, waits.slice(0, 2), "a growing wait between tries");
+  const mergedAnyway = gate({ mergeErrors: [GRAPHQL], prState: "MERGED" });
+  assert.ok(!mergedAnyway.labels && !mergedAnyway.comment && mergedAnyway.mergeCalls === 1, `a failed call that merged is not a refusal, nor retried:\n${mergedAnyway.log}`);
+  for (const error of [GRAPHQL, "gh: Server Error (HTTP 503)", "gh: API rate limit exceeded (HTTP 403)", "gh: You have exceeded a secondary rate limit (HTTP 403)",
+    "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host", "gh: Request timed out"]) {
+    const r = gate({ mergeErrors: Array(mergeTries).fill(error) });
+    assert.equal(r.status, 0, r.log);
+    assert.equal(r.mergeCalls, mergeTries, `${error} is tried ${mergeTries} times`);
+    assert.ok(!r.merged && r.labels, r.log);
+    assert.equal(r.comment.split("\n")[0], MERGE_REFUSED_OPENER, r.comment);
+    assert.ok(r.comment.includes(error.replaceAll("`", "").slice(0, 60)), `the comment names the error:\n${r.comment}`);
+    assert.deepEqual(r.sleeps, waits);
+  }
+  for (const error of ["gh: Pull request is not mergeable: the merge commit cannot be cleanly created. (HTTP 405)", "gh: At least 1 approving review is required (HTTP 405)",
+    "gh: Head branch was modified. Review and try the merge again. (HTTP 409)", "gh: Required status check \"lint\" is expected. (HTTP 405)", "X-GitHub: HTTP 422 Validation Failed"]) {
+    const r = gate({ mergeErrors: [error] });
+    assert.equal(r.mergeCalls, 1, `${error} is a refusal, not retried`);
+    assert.ok(r.labels && !r.merged && r.sleeps.length === 0, r.log);
+    assert.equal(r.comment.split("\n")[0], MERGE_REFUSED_OPENER, r.comment);
   }
 
   // The gate's approval of an older commit is dismissed whatever it decides about the head —

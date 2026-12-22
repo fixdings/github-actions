@@ -501,7 +501,29 @@ if [ -n "$is_land" ]; then
 else
   merge_cmd=(gh pr merge "$PR" --squash --match-head-commit "$HEAD_SHA")
 fi
-if ! "${merge_cmd[@]}"; then
+# A transient GitHub failure of the merge call (a 5xx, GraphQL "Something went wrong" or a
+# timeout, a rate limit, a dropped connection) is tried again, a bounded few times with a
+# growing wait: 3 tries, 10 s then 20 s apart. Anything else — not mergeable, a branch rule, a
+# conflict, a head that moved — is a refusal and stops at once. A failed call may still have
+# merged (a timeout after the write), so a retry first reads the PR's state.
+merge_tries=3
+merge_wait_seconds=10
+transient_error='HTTP 5[0-9][0-9]|HTTP 429|something went wrong|timed? ?out|rate limit|abuse detection|secondary rate|connection (reset|refused)|unexpected EOF|no such host|temporary failure|TLS handshake|could not resolve host|dial tcp'
+merge_err=$(mktemp)
+merge_try=1
+merge_ok=""
+while :; do
+  if "${merge_cmd[@]}" 2> "$merge_err"; then merge_ok=1; break; fi
+  sed 's/^/gh: /' "$merge_err" >&2
+  if [ "$merge_try" -ge "$merge_tries" ] || ! grep -qiE "$transient_error" "$merge_err"; then break; fi
+  sleep $((merge_wait_seconds * merge_try))
+  merge_try=$((merge_try + 1))
+  if [ "$(gh pr view "$PR" --json state --jq .state 2> /dev/null)" = MERGED ]; then merge_ok=1; break; fi
+done
+if [ -z "$merge_ok" ]; then
+  # The error gh gave, flattened and capped, for the comment: backticks dropped so it cannot
+  # close its fence, no line a workflow command.
+  merge_error=$(tr -d '`' < "$merge_err" | tr '\r\n\t' '   ' | head -c 500)
   # 8b. Why. A base that moved since the review — another PR landed, and this head now
   #     conflicts with it or is behind it — is `conflict`, not `merge-refused`: the author
   #     merges the base in (an agent's watch does it itself). GitHub computes `mergeable`
@@ -527,7 +549,7 @@ if ! "${merge_cmd[@]}"; then
       needs_human conflict "the base moved since the review" "GitHub reads the PR as \`mergeable: $mergeable\`, \`mergeStateStatus: $merge_status\`: the base branch moved after the review, and this head now conflicts with it or is behind it. \`gh pr merge --squash --match-head-commit $HEAD_SHA\` failed — see the gate run: $gate_link.$approve_note"
       exit 0 ;;
   esac
-  needs_human merge-refused "the merge was refused" "\`gh pr merge --squash --match-head-commit $HEAD_SHA\` failed — see the gate run: $gate_link.$approve_note"
+  needs_human merge-refused "the merge was refused" "$(printf '`gh pr merge --squash --match-head-commit %s` failed after %s of %s tries — see the gate run: %s.%s\n\nThe error:\n\n```\n%s\n```' "$HEAD_SHA" "$merge_try" "$merge_tries" "$gate_link" "$approve_note" "$merge_error")"
   exit 0
 fi
 echo "Merged PR #$PR at $HEAD_SHA."
