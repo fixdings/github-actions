@@ -505,7 +505,8 @@ fi
 # timeout, a rate limit, a dropped connection) is tried again, a bounded few times with a
 # growing wait: 3 tries, 10 s then 20 s apart. Anything else — not mergeable, a branch rule, a
 # conflict, a head that moved — is a refusal and stops at once. A failed call may still have
-# merged (a timeout after the write), so a retry first reads the PR's state.
+# merged (a timeout after the write), so the PR's state is read after each transient failure,
+# the last try's too, before a retry or a refusal.
 merge_tries=3
 merge_wait_seconds=10
 transient_error='HTTP 5[0-9][0-9]|HTTP 429|something went wrong|timed? ?out|rate limit|abuse detection|secondary rate|connection (reset|refused)|unexpected EOF|no such host|temporary failure|TLS handshake|could not resolve host|dial tcp'
@@ -515,10 +516,18 @@ merge_ok=""
 while :; do
   if "${merge_cmd[@]}" 2> "$merge_err"; then merge_ok=1; break; fi
   sed 's/^/gh: /' "$merge_err" >&2
-  if [ "$merge_try" -ge "$merge_tries" ] || ! grep -qiE "$transient_error" "$merge_err"; then break; fi
-  sleep $((merge_wait_seconds * merge_try))
-  merge_try=$((merge_try + 1))
+  if ! grep -qiE "$transient_error" "$merge_err"; then break; fi
+  if [ "$merge_try" -lt "$merge_tries" ]; then
+    sleep $((merge_wait_seconds * merge_try))
+    merge_try=$((merge_try + 1))
+    retry=1
+  else
+    retry=""
+  fi
+  # The state is read after every transient failure, the last try's included: it too may have
+  # merged (a timeout after the write).
   if [ "$(gh pr view "$PR" --json state --jq .state 2> /dev/null)" = MERGED ]; then merge_ok=1; break; fi
+  if [ -z "$retry" ]; then break; fi
 done
 if [ -z "$merge_ok" ]; then
   # The error gh gave, flattened and capped, for the comment: backticks dropped so it cannot
