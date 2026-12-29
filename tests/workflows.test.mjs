@@ -1322,6 +1322,80 @@ test("the round step runs before the review and counts this PR's finished review
   }
 });
 
+test("a PR made wholly by the release app is cleared without a review; any other is reviewed", () => {
+  const src = readWorkflow(REVIEW_TEMPLATE);
+  const step = stepWithId(src, "release");
+  assert.ok(src.indexOf(stepWithId(src, "round")) < src.indexOf(step) && src.indexOf(step) < src.indexOf(stepWithId(src, "review")),
+    "it needs the round's numbers and decides whether the review runs");
+  assert.match(stepWithId(src, "review"), /^ {8}if: \$\{\{ steps\.release\.outputs\.clean != 'true' \}\}$/m);
+
+  const BOT = "fixdings-releaser[bot]";
+  const HEAD = "b".repeat(40);
+  const commit = (o = {}) => ({ sha: HEAD, author: { login: BOT }, committer: { login: "web-flow" }, commit: { verification: { verified: true } }, ...o });
+  const older = (o = {}) => commit({ sha: "a".repeat(40), ...o });
+  const dir = mkdtempSync(join(tmpdir(), "release-pr-"));
+  try {
+    // Each page is its own JSON array, back to back, as `gh api --paginate` prints them. The verify
+    // step's reads are answered too, so the comment posted here is run through the real check.
+    writeFileSync(join(dir, "gh"), [
+      "#!/bin/sh",
+      'case "$*" in',
+      '  *"/pulls/7/commits?per_page=100"*) [ -z "$FAKE_FAIL" ] && cat "$FAKE_DIR/commits" ;;',
+      '  "pr comment 7 -R o/r --body-file "*) [ -z "$FAKE_NO_COMMENT" ] && cp "$7" "$FAKE_DIR/comment" ;;',
+      '  *"/actions/runs/99 "*) echo 2026-10-06T10:00:00Z ;;',
+      '  *"/issues/7/comments?per_page=100"*) jq -Rs \'[{id: 1, user: {login: "fixdings[bot]"}, created_at: "2026-10-06T10:00:05Z", body: .}]\' "$FAKE_DIR/comment" ;;',
+      "  *) exit 1 ;;",
+      "esac",
+    ].join("\n"));
+    chmodSync(join(dir, "gh"), 0o755);
+    const sh = (action, env) => spawnSync("bash", [join(actionPath(action), "run.sh")], {
+      encoding: "utf8",
+      env: { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, GITHUB_ACTION_PATH: actionPath(action), GITHUB_OUTPUT: join(dir, "out"),
+        GITHUB_SERVER_URL: "https://github.com", GH_TOKEN: "x", REPO: "o/r", PR: "7", RUN_ID: "99", ROUND_N: "1", ROUND_BUDGET: "5", ...env },
+    });
+    const run = (pages, env = {}) => {
+      rmSync(join(dir, "comment"), { force: true });
+      writeFileSync(join(dir, "out"), "");
+      writeFileSync(join(dir, "commits"), pages.map((p) => JSON.stringify(p)).join(""));
+      const r = sh("review-release", { PR_AUTHOR: BOT, HEAD_SHA: HEAD, ...env });
+      return { r, out: readFileSync(join(dir, "out"), "utf8"), commented: existsSync(join(dir, "comment")) };
+    };
+
+    for (const pages of [[[commit()]], [[older()], [commit()]]]) {
+      const { r, out } = run(pages);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(out, "clean=true\n");
+      const v = sh("review-verify", { REVIEW_OUTCOME: "skipped", EXECUTION_FILE: "", GITHUB_WORKFLOW_REF: "o/r/.github/workflows/claude-code-review.yml@x" });
+      assert.equal(v.status, 0, `the verify step must accept the comment:\n${v.stdout}${v.stderr}`);
+      assert.match(readFileSync(join(dir, "out"), "utf8"), /^verdict=VERDICT: CLEAN$/m);
+      assert.deepEqual(runAwk(shellVar(mergeScript(), "VERDICT_AWK"), readFileSync(join(dir, "comment"), "utf8")), ["VERDICT: CLEAN"], "the gate reads it as clean");
+    }
+
+    for (const [why, pages, env] of [
+      ["another author's PR", [[commit()]], { PR_AUTHOR: "someone" }],
+      ["a person's commit on the branch", [[older({ author: { login: "someone" } }), commit()]]],
+      ["a person's commit on an earlier page", [[older({ author: { login: "someone" } })], [commit()]]],
+      ["a pushed commit naming the app as author", [[commit({ committer: { login: "someone" } })]]],
+      ["an unverified commit", [[commit({ commit: { verification: { verified: false } } })]]],
+      ["a commit with no GitHub account", [[commit({ author: null })]]],
+      ["a list that does not end at the head", [[older()]]],
+      ["no commits", [[]]],
+      ["a failed read", [[commit()]], { FAKE_FAIL: "1" }],
+    ]) {
+      const { r, out, commented } = run(pages, env);
+      assert.equal(r.status, 0, `${why}: ${r.stdout}${r.stderr}`);
+      assert.equal(out, "", `${why}: the review must run`);
+      assert.ok(!commented, `${why}: no verdict is posted`);
+    }
+
+    const { r, out } = run([[commit()]], { FAKE_NO_COMMENT: "1" });
+    assert.notEqual(r.status, 0, "a verdict that could not be posted fails the step");
+    assert.equal(out, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Spec 20 § 2's extra stops (Req 2.1, 2.8–2.12). The gate's stop-or-merge choice is a pure shell
 // function, `decide`, over facts the reads gathered — so the ORDER of the stops, which is the
 // part that goes wrong silently (a stale run labelled, an edited workflow reported as a failed

@@ -1,0 +1,31 @@
+name: Clear a release PR without a review
+description: Posts the round's CLEAN verdict itself, with no Claude review, when the release app opened the PR and made every commit on it.
+inputs:
+  round-n:
+    description: The round step's `n`.
+    required: true
+  round-budget:
+    description: The round step's `budget`.
+    required: true
+  token:
+    description: The fixdings app token the step reads and comments with.
+    required: true
+outputs:
+  clean:
+    description: "`true` when the verdict was posted and the review is skipped; empty otherwise."
+    value: ${{ steps.run.outputs.clean }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        RUN_ID: ${{ github.run_id }}
+        ROUND_N: ${{ inputs.round-n }}
+        ROUND_BUDGET: ${{ inputs.round-budget }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"
