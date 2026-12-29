@@ -117,8 +117,20 @@ jobs:
           budget: ${{ inputs.round-budget }}
           token: ${{ steps.app.outputs.token }}
 
+      # A release workflow's PR is a mechanical version bump, so it gets its CLEAN verdict without
+      # a review and the gate can approve it. Only when the release app opened the PR AND made
+      # every commit on it; anything else falls through to the review below.
+      - name: Clear a release PR without a review
+        id: release
+        uses: ./.fixdings-actions/actions/review-release
+        with:
+          round-n: ${{ steps.round.outputs.n }}
+          round-budget: ${{ steps.round.outputs.budget }}
+          token: ${{ steps.app.outputs.token }}
+
       - name: Run Claude Code Review
         id: review
+        if: ${{ steps.release.outputs.clean != 'true' }}
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
